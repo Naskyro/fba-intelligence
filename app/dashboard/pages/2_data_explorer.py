@@ -1,0 +1,23 @@
+"""Data Explorer page — browse collected products and history."""
+from __future__ import annotations
+
+import streamlit as st
+
+st.set_page_config(page_title="Data Explorer | FBA Intelligence", layout="wide")
+st.title("🔎 Data Explorer")
+st.caption("Browse products and historical observations collected from Keepa.")
+
+st.info(
+    "Data Explorer requires a connected PostgreSQL database and at least one completed "
+    "ingestion run. Configure the database and run the worker to populate data."
+)
+
+try:
+    from app.database.session import get_session
+    import sqlalchemy as sa
+    with get_session() as session:
+        result = session.execute(sa.text("SELECT COUNT(*) FROM product")).scalar()
+        st.metric("Products in database", result)
+except Exception as exc:
+    st.warning(f"Database not available: {exc}")
+    st.stop()

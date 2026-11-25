@@ -1,0 +1,72 @@
+# ── Secrets and credentials ────────────────────────────────────────────────────
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+secrets/
+
+# ── Real provider data (never commit) ──────────────────────────────────────────
+# Raw Keepa API responses and any real marketplace data artifacts
+raw_responses/
+real_data/
+*.keepa.json
+*.keepa.jsonl
+# Real POE exports (authorized manual downloads – store locally only)
+poe_exports/
+*.poe.csv
+
+# ── Python ─────────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+.eggs/
+.venv/
+venv/
+env/
+pip-wheel-metadata/
+*.egg-info
+MANIFEST
+
+# ── Pytest / coverage ──────────────────────────────────────────────────────────
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.hypothesis/
+
+# ── Mypy ───────────────────────────────────────────────────────────────────────
+.mypy_cache/
+
+# ── Database dumps and backups ─────────────────────────────────────────────────
+# Local backup files must not be committed
+backups/
+*.dump
+*.sql.gz
+*.pgdump
+
+# ── IDE and OS ─────────────────────────────────────────────────────────────────
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ── Docker / volumes ───────────────────────────────────────────────────────────
+postgres_data/
+docker_volumes/
+
+# ── Setup artifacts (local only) ───────────────────────────────────────────────
+installers/
+.tools/
