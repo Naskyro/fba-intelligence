@@ -51,6 +51,8 @@ htmlcov/
 # Local backup files must not be committed
 backups/
 *.dump
+# Local PostgreSQL data directory
+pgdata/
 *.sql.gz
 *.pgdump
 
