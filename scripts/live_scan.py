@@ -235,9 +235,19 @@ def run_scan(budget: int = 500) -> list[dict]:
                 break
             try:
                 resp = _get_with_retry(client.get_category, cat_id)
-                cat_data = (resp.get("categories") or [{}])[0]
-                bs_asins = cat_data.get("bestSellersList", {}).get("bestSellersList") or []
-                slug     = _cat_slug(cat_name)
+                slug = _cat_slug(cat_name)
+
+                # Keepa returns categories as a dict keyed by category ID, not a list
+                cats_raw = resp.get("categories") or {}
+                if isinstance(cats_raw, dict):
+                    cat_data = next(iter(cats_raw.values()), {})
+                elif isinstance(cats_raw, list) and cats_raw:
+                    cat_data = cats_raw[0]
+                else:
+                    cat_data = {}
+
+                bs_obj   = cat_data.get("bestSellersList") or {}
+                bs_asins = bs_obj.get("bestSellersList") or []
                 new      = [a for a in bs_asins if a not in asin_to_cat][:50]
                 for a in new:
                     asin_to_cat[a] = slug
@@ -245,24 +255,29 @@ def run_scan(budget: int = 500) -> list[dict]:
                 tl = resp.get("tokensLeft", "?")
                 if new:
                     print(f"  {cat_name[:30]:<30} +{len(new):>3} ASINs | {tl} tokens left")
+                else:
+                    print(f"  {cat_name[:30]:<30} no best sellers data, trying Product Finder")
 
-                # If Best Sellers empty, fall back to Product Finder for this category
-                if not bs_asins and ledger.available > 15:
+                # Always try Product Finder for this category to supplement
+                if ledger.available > 15:
                     sel = {
                         "categories_include": [cat_id],
                         "sort":               [["current_SALES", "asc"]],
                         "current_NEW_gte":    PF_PRICE_MIN,
                         "current_NEW_lte":    PF_PRICE_MAX,
                         "current_SALES_lte":  PF_BSR_MAX,
-                        "hasReviews":         True,
                         "page": 0, "perPage": 50,
                     }
-                    fr   = _get_with_retry(client.find_products, selection=sel)
-                    more = [a for a in fr.get("asinList", []) if a not in asin_to_cat][:30]
-                    for a in more:
-                        asin_to_cat[a] = slug
-                        all_asins.append(a)
-                    print(f"  {cat_name[:30]:<30}  PF fallback +{len(more):>3} ASINs")
+                    try:
+                        fr   = _get_with_retry(client.find_products, selection=sel)
+                        more = [a for a in fr.get("asinList", []) if a not in asin_to_cat][:30]
+                        for a in more:
+                            asin_to_cat[a] = slug
+                            all_asins.append(a)
+                        if more:
+                            print(f"  {cat_name[:30]:<30}  PF +{len(more):>3} ASINs")
+                    except Exception:
+                        pass  # PF failure is non-fatal
 
             except Exception as exc:
                 print(f"  {cat_name[:30]:<30} ERROR: {exc}")
