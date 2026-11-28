@@ -29,6 +29,16 @@ st.set_page_config(
 
 settings = get_settings()
 
+# Auto-create all DB tables on startup (safe to run repeatedly)
+try:
+    from app.database.models import Base
+    from sqlalchemy import create_engine
+    _engine = create_engine(settings.database_url)
+    Base.metadata.create_all(_engine)
+    _engine.dispose()
+except Exception:
+    pass  # No DB configured locally — that's fine
+
 
 def _env_badge() -> str:
     if settings.app_env == "production":
