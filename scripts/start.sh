@@ -1,25 +1,20 @@
 #!/bin/sh
 # Startup script for Railway web service.
-# 1. Run database migrations (safe to re-run, idempotent)
-# 2. Start Streamlit dashboard on Railway's $PORT
-
-set -e
 
 echo "=== FBA Intelligence startup ==="
 
-# Apply DB migrations if DATABASE_URL is set
+# Fix postgres:// -> postgresql:// for SQLAlchemy compatibility
 if [ -n "$DATABASE_URL" ]; then
+    export DATABASE_URL=$(echo "$DATABASE_URL" | sed 's|^postgres://|postgresql://|')
     echo "Running alembic migrations..."
-    alembic upgrade head
-    echo "Migrations done."
+    alembic upgrade head || echo "Migration failed — continuing anyway (DB may not be ready yet)"
 else
-    echo "No DATABASE_URL — skipping migrations (dashboard still works without DB)"
+    echo "No DATABASE_URL — skipping migrations"
 fi
 
-# Create digests dir in case volume isn't mounted yet
 mkdir -p /workspace/digests
 
-echo "Starting Streamlit dashboard on port 8501..."
+echo "Starting Streamlit on port 8501..."
 exec streamlit run app/dashboard/streamlit_app.py \
     --server.port 8501 \
     --server.address "0.0.0.0" \
