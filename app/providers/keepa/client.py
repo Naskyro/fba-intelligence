@@ -157,6 +157,16 @@ class KeepaClient:
         }
         return self._request("query", query_params, estimated_cost)
 
+    def search_products(self, query: str, domain: Optional[int] = None) -> dict[str, Any]:
+        """Search Keepa product catalog by keyword (10 tokens)."""
+        self._check_live_permitted()
+        params = {
+            "type": "product",
+            "term": query,
+            "domain": domain or self._settings.keepa_domain,
+        }
+        return self._request("search", params, estimated_cost=10)
+
     def get_category(self, category_id: int, domain: Optional[int] = None) -> dict[str, Any]:
         """Retrieve category metadata (1 token)."""
         self._check_live_permitted()
