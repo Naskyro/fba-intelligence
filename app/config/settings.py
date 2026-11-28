@@ -65,6 +65,9 @@ class Settings(BaseSettings):
     @field_validator("database_url", mode="before")
     @classmethod
     def _ensure_psycopg2_driver(cls, v: str) -> str:
+        # Railway provides postgres:// — SQLAlchemy needs postgresql+psycopg2://
+        if v.startswith("postgres://"):
+            v = "postgresql://" + v[len("postgres://"):]
         if v.startswith("postgresql://"):
             return v.replace("postgresql://", "postgresql+psycopg2://", 1)
         return v
