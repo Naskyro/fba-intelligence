@@ -14,6 +14,8 @@ RUN pip install --no-cache-dir -e ".[dev]"
 
 # ── Application image ──────────────────────────────────────────────────────────
 FROM base AS app
+# Cache-bust: increment to force fresh copy of all source files
+ARG CACHEBUST=2
 COPY . .
 
 # Ensure digests dir exists (Railway volume mounts here for persistence)
