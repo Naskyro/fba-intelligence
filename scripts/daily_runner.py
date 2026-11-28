@@ -273,12 +273,39 @@ def print_report():
                   f"unrealized=${s['unrealized_pnl']:.2f}  realized=${s['realized_pnl']:.2f}")
 
 
+def run_snapshot_only() -> None:
+    """Keepa snapshot + mark-to-market only. No Walmart scraping. No new buys."""
+    log.info("=== Snapshot-Only Run START ===")
+    portfolio = Portfolio.load()
+    if not portfolio.positions:
+        log.warning("No positions. Run init_paper_trade.py first.")
+        return
+    prices   = _snap_positions(portfolio)
+    snapshot = portfolio.daily_mark_to_market(prices)
+    portfolio.save()
+    _write_digest(portfolio, [], snapshot)
+    print(portfolio.summary())
+    print(f"\nSnapshot complete — {len(prices)} price updates")
+    for asin, price in prices.items():
+        pos = next((p for p in portfolio.positions if p.asin == asin), None)
+        if pos:
+            cur_pnl = round((price - pos.fees - pos.source_cost) * pos.qty, 2)
+            day     = (date.today() - date.fromisoformat(pos.buy_date)).days
+            title   = pos.title[:35].encode("ascii","replace").decode()
+            print(f"  {asin}  day={day}  BB=${price:.2f}  pnl=${cur_pnl:.2f}  {title}")
+    log.info("=== Snapshot-Only Run DONE ===")
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("--dry-run",    action="store_true")
-    p.add_argument("--report",     action="store_true")
+    p.add_argument("--dry-run",       action="store_true")
+    p.add_argument("--report",        action="store_true")
+    p.add_argument("--snapshot-only", action="store_true",
+                   help="Keepa snapshot + mark-to-market only (no Walmart scrape, no new buys)")
     args = p.parse_args()
     if args.report:
         print_report()
+    elif args.snapshot_only:
+        run_snapshot_only()
     else:
         run(dry_run=args.dry_run)

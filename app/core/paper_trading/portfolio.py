@@ -224,14 +224,14 @@ class Portfolio:
             tag = "[CLOSED]" if p.status == "closed" else f"[day {age}]"
             title = p.title[:40].encode("ascii","replace").decode()
             lines.append(
-                f"  {tag} {p.asin}  x{p.qty} @ ${p.source_cost:.2f} → ${p.sell_price:.2f}  "
+                f"  {tag} {p.asin}  x{p.qty} @ ${p.source_cost:.2f} -> ${p.sell_price:.2f}  "
                 f"ROI={p.roi_pct:.0f}%  P&L=${cur_pnl:.2f}  {title}"
             )
         if self.daily_snapshots:
             last = self.daily_snapshots[-1]
             lines += [
                 "",
-                f"Today P&L → Unrealized: ${last['unrealized_pnl']:.2f}  "
+                f"Today P&L - Unrealized: ${last['unrealized_pnl']:.2f}  "
                 f"Realized: ${last['realized_pnl']:.2f}  "
                 f"Total: ${last['total_pnl']:.2f}",
             ]
