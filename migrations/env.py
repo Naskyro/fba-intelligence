@@ -19,11 +19,19 @@ from app.database.models import Base  # noqa: E402
 target_metadata = Base.metadata
 
 # Override the sqlalchemy.url from our application settings (reads .env)
+def _fix_url(url: str) -> str:
+    if url.startswith("postgres://"):
+        url = "postgresql://" + url[len("postgres://"):]
+    if url.startswith("postgresql://"):
+        url = url.replace("postgresql://", "postgresql+psycopg2://", 1)
+    return url
+
+
 def get_url() -> str:
     # First try the env var that may be set by Docker Compose or the shell
     db_url = os.environ.get("DATABASE_URL")
     if db_url:
-        return db_url
+        return _fix_url(db_url)
     # Fall back to loading from .env through settings
     try:
         from app.config.settings import get_settings

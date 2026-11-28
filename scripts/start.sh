@@ -3,11 +3,13 @@
 
 echo "=== FBA Intelligence startup ==="
 
-# Fix postgres:// -> postgresql:// for SQLAlchemy compatibility
+# Fix URL scheme for SQLAlchemy/psycopg2 compatibility
 if [ -n "$DATABASE_URL" ]; then
-    export DATABASE_URL=$(echo "$DATABASE_URL" | sed 's|^postgres://|postgresql://|')
+    DATABASE_URL=$(echo "$DATABASE_URL" | sed 's|^postgres://|postgresql://|')
+    DATABASE_URL=$(echo "$DATABASE_URL" | sed 's|^postgresql://|postgresql+psycopg2://|')
+    export DATABASE_URL
     echo "Running alembic migrations..."
-    alembic upgrade head || echo "Migration failed — continuing anyway (DB may not be ready yet)"
+    alembic upgrade head || echo "Migration failed — continuing anyway"
 else
     echo "No DATABASE_URL — skipping migrations"
 fi
