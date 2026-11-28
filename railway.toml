@@ -1,13 +1,9 @@
-# Railway deployment configuration
-# Docs: https://docs.railway.app/reference/config-as-code
-
 [build]
-builder = "dockerfile"
-dockerfilePath = "Dockerfile"
+builder = "nixpacks"
 
 [deploy]
-startCommand = "sh scripts/start.sh"
+startCommand = "streamlit run app/dashboard/streamlit_app.py --server.port $PORT --server.address 0.0.0.0 --server.headless true --browser.gatherUsageStats false"
 healthcheckPath = "/_stcore/health"
-healthcheckTimeout = 30
+healthcheckTimeout = 60
 restartPolicyType = "on_failure"
 restartPolicyMaxRetries = 3

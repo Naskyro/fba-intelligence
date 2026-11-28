@@ -1,0 +1,11 @@
+[phases.setup]
+nixPkgs = ["python312", "gcc", "libpq"]
+
+[phases.install]
+cmds = ["pip install -e '.[dev]'"]
+
+[phases.build]
+cmds = ["mkdir -p digests"]
+
+[start]
+cmd = "streamlit run app/dashboard/streamlit_app.py --server.port $PORT --server.address 0.0.0.0 --server.headless true --browser.gatherUsageStats false"
