@@ -19,9 +19,9 @@ fi
 # Create digests dir in case volume isn't mounted yet
 mkdir -p /workspace/digests
 
-echo "Starting Streamlit dashboard on port ${PORT:-8501}..."
+echo "Starting Streamlit dashboard on port 8501..."
 exec streamlit run app/dashboard/streamlit_app.py \
-    --server.port "${PORT:-8501}" \
+    --server.port 8501 \
     --server.address "0.0.0.0" \
     --server.headless true \
     --browser.gatherUsageStats false
