@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import Literal
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -14,7 +13,10 @@ class Settings(BaseSettings):
     """Top-level settings container. Use get_settings() for the shared singleton."""
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
+    # Database
     database_url: str = _DEFAULT_DB_URL
+
+    # Keepa
     keepa_api_key: str = ""
     keepa_live_mode: bool = False
     keepa_token_budget: int = 0
@@ -22,12 +24,36 @@ class Settings(BaseSettings):
     keepa_domain: int = 1
     store_raw_payloads: bool = False
     raw_payload_retention_days: int = 90
+
+    # Marketplace defaults
     default_currency: str = "USD"
     default_marketplace: str = "amazon.com"
+
+    # Application
     log_level: str = "INFO"
     app_env: str = "development"
     streamlit_server_address: str = "127.0.0.1"
     streamlit_server_port: int = 8501
+
+    # SP-API credentials (Amazon Selling Partner API)
+    sp_api_refresh_token: str = ""
+    sp_api_lwa_app_id: str = ""
+    sp_api_lwa_client_secret: str = ""
+    sp_api_aws_access_key: str = ""
+    sp_api_aws_secret_key: str = ""
+    sp_api_role_arn: str = ""
+    sp_api_seller_id: str = ""
+    sp_api_marketplace_id: str = "ATVPDKIKX0DER"  # US default
+
+    # Retail arbitrage
+    ra_min_roi_pct: float = 30.0
+    ra_min_contribution: float = 2.00
+    ra_max_fba_sellers: int = 15
+    ra_price_history_days: int = 90
+    ra_avoid_amazon_on_listing: bool = True
+
+    # Seller Amp integration
+    seller_amp_integration_token: str = ""
 
     @field_validator("keepa_api_key", mode="before")
     @classmethod
@@ -39,7 +65,6 @@ class Settings(BaseSettings):
     @field_validator("database_url", mode="before")
     @classmethod
     def _ensure_psycopg2_driver(cls, v: str) -> str:
-        """Ensure the DATABASE_URL uses the psycopg2 driver prefix."""
         if v.startswith("postgresql://"):
             return v.replace("postgresql://", "postgresql+psycopg2://", 1)
         return v
@@ -50,8 +75,19 @@ class Settings(BaseSettings):
 
     @property
     def keepa_live_permitted(self) -> bool:
-        """Live requests require: explicit flag + budget > 0 + valid key."""
         return self.keepa_live_mode and self.keepa_token_budget > 0 and self.keepa_has_credentials
+
+    @property
+    def sp_api_configured(self) -> bool:
+        return all([
+            self.sp_api_refresh_token,
+            self.sp_api_lwa_app_id,
+            self.sp_api_lwa_client_secret,
+            self.sp_api_aws_access_key,
+            self.sp_api_aws_secret_key,
+            self.sp_api_role_arn,
+            self.sp_api_seller_id,
+        ])
 
 
 @lru_cache(maxsize=1)
