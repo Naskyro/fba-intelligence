@@ -3,13 +3,25 @@
 
 echo "=== FBA Intelligence startup ==="
 
-# Fix URL scheme for SQLAlchemy/psycopg2 compatibility
 if [ -n "$DATABASE_URL" ]; then
-    DATABASE_URL=$(echo "$DATABASE_URL" | sed 's|^postgres://|postgresql://|')
-    DATABASE_URL=$(echo "$DATABASE_URL" | sed 's|^postgresql://|postgresql+psycopg2://|')
-    export DATABASE_URL
+    # Fix URL scheme: postgres:// or postgresql:// -> postgresql+psycopg2://
+    DB_URL=$(echo "$DATABASE_URL" | sed 's|^postgres://|postgresql://|')
+    DB_URL=$(echo "$DB_URL" | sed 's|^postgresql://|postgresql+psycopg2://|')
+    export DATABASE_URL="$DB_URL"
+    echo "DATABASE_URL scheme: $(echo $DATABASE_URL | cut -d: -f1)"
+
     echo "Running alembic migrations..."
-    alembic upgrade head || echo "Migration failed — continuing anyway"
+    alembic upgrade head && echo "Migrations OK" || {
+        echo "Alembic failed — trying create_all fallback..."
+        python -c "
+from app.database.models import Base
+from sqlalchemy import create_engine
+import os
+engine = create_engine(os.environ['DATABASE_URL'])
+Base.metadata.create_all(engine)
+print('Tables created via create_all')
+" || echo "create_all also failed — continuing anyway"
+    }
 else
     echo "No DATABASE_URL — skipping migrations"
 fi
