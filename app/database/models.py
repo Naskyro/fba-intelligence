@@ -409,6 +409,45 @@ class Candidate(Base):
     )
 
 
+class ScanResult(Base):
+    """Every product scored by the daily scan — the raw material for learning.
+
+    Each row = one product scored in one scan run.
+    Over time this table shows which categories consistently produce
+    candidates, which products hold their price, and which thresholds
+    need adjustment.
+    """
+    __tablename__ = "scan_result"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    scan_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    asin: Mapped[str] = mapped_column(String(10), nullable=False)
+    title: Mapped[str | None] = mapped_column(Text)
+    category: Mapped[str | None] = mapped_column(String(128))
+    decision: Mapped[str] = mapped_column(String(32), nullable=False)
+    # CANDIDATE / BUY / REJECT
+    bb_price: Mapped[float | None] = mapped_column(Numeric(10, 2))
+    max_cogs: Mapped[float | None] = mapped_column(Numeric(10, 2))
+    roi_pct: Mapped[float | None] = mapped_column(Numeric(6, 2))
+    monthly_sold: Mapped[int | None] = mapped_column(Integer)
+    fba_sellers: Mapped[int | None] = mapped_column(SmallInteger)
+    amazon_on_listing: Mapped[bool] = mapped_column(Boolean, default=False)
+    filter_reasons: Mapped[list | None] = mapped_column(JSONB)
+    # Price tracking — updated by daily snapshots to measure price stability
+    price_at_find: Mapped[float | None] = mapped_column(Numeric(10, 2))
+    price_7d: Mapped[float | None] = mapped_column(Numeric(10, 2))
+    price_14d: Mapped[float | None] = mapped_column(Numeric(10, 2))
+    price_held: Mapped[bool | None] = mapped_column(Boolean)
+    # NULL until enough data, then True/False
+
+    __table_args__ = (
+        Index("ix_scan_result_date", "scan_date"),
+        Index("ix_scan_result_asin", "asin"),
+        Index("ix_scan_result_category", "category"),
+        Index("ix_scan_result_decision", "decision"),
+    )
+
+
 class ResearchNote(Base):
     """Free-form research notes attached to a product or candidate."""
     __tablename__ = "research_note"
