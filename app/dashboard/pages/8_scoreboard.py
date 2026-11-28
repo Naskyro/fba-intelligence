@@ -25,10 +25,11 @@ port = _load_portfolio()
 if port is None:
     st.warning("No portfolio yet. Run: `python scripts/init_paper_trade.py`")
     st.stop()
+    port = {}   # safety fallback for non-Streamlit import contexts
 
 # ── Summary metrics ─────────────────────────────────────────────────────────
-positions   = port.get("positions", [])
-snapshots   = port.get("daily_snapshots", [])
+positions   = [p for p in (port.get("positions", []) or []) if p]
+snapshots   = [s for s in (port.get("daily_snapshots", []) or []) if s]
 open_pos    = [p for p in positions if p.get("status") == "open"]
 closed_pos  = [p for p in positions if p.get("status") == "closed"]
 budget_rem  = port.get("budget_remaining", 0)
@@ -37,7 +38,7 @@ start_date  = port.get("start_date", "")
 
 days_running = (date.today() - date.fromisoformat(start_date)).days if start_date else 0
 
-last_snap = snapshots[-1] if snapshots else {}
+last_snap = (snapshots[-1] or {}) if snapshots else {}
 unreal    = last_snap.get("unrealized_pnl", 0)
 realized  = last_snap.get("realized_pnl", 0)
 total_pnl = last_snap.get("total_pnl", 0)
