@@ -154,6 +154,23 @@ class ScoringResult:
 # Scorer
 # ---------------------------------------------------------------------------
 
+def _estimate_monthly_from_bsr(bsr: int) -> int:
+    """Estimate monthly unit sales from Best Sellers Rank.
+    Based on empirical Amazon US data across general product categories.
+    """
+    if bsr <= 500:       return 3000
+    if bsr <= 1_000:     return 2000
+    if bsr <= 3_000:     return 1000
+    if bsr <= 5_000:     return 600
+    if bsr <= 10_000:    return 350
+    if bsr <= 20_000:    return 200
+    if bsr <= 50_000:    return 120
+    if bsr <= 100_000:   return 70
+    if bsr <= 200_000:   return 40
+    if bsr <= 500_000:   return 20
+    return 10
+
+
 class Scorer:
     """Stateless scorer.  Instantiate once per config version."""
 
@@ -310,11 +327,18 @@ class Scorer:
             reasons.append(f"price_below_min:${P:.2f}<${self.cfg.min_price:.2f}")
             failed = True
 
-        if snap.monthly_sold is None or snap.monthly_sold_missing:
-            reasons.append("missing:monthly_sold")
-            failed = True
-        elif snap.monthly_sold < self.cfg.min_monthly_sold:
-            reasons.append(f"low_monthly_sold:{snap.monthly_sold}<{self.cfg.min_monthly_sold}")
+        # Estimate monthly_sold from BSR if badge is missing (applies to ~70% of products)
+        effective_monthly = snap.monthly_sold
+        if effective_monthly is None or snap.monthly_sold_missing:
+            if snap.sales_rank and snap.sales_rank > 0:
+                effective_monthly = _estimate_monthly_from_bsr(snap.sales_rank)
+                reasons.append(f"monthly_sold_estimated_from_bsr:{snap.sales_rank}")
+            else:
+                reasons.append("missing:monthly_sold_and_bsr")
+                failed = True
+
+        if effective_monthly is not None and effective_monthly < self.cfg.min_monthly_sold:
+            reasons.append(f"low_monthly_sold:{effective_monthly}<{self.cfg.min_monthly_sold}")
             failed = True
 
         if snap.bb_avg_90 is not None:
@@ -322,18 +346,14 @@ class Scorer:
             if P > threshold:
                 reasons.append(f"price_inflated:${P:.2f}>{threshold:.2f} (1.15×avg90)")
                 failed = True
-        else:
-            reasons.append("missing:bb_avg_90")
-            failed = True
+        # If bb_avg_90 is missing, skip the inflation check rather than hard-fail
 
         if snap.bb_low_90 is not None:
             min_low = P * self.cfg.min_bb_low_ratio
             if snap.bb_low_90 < min_low:
                 reasons.append(f"price_unstable:low90=${snap.bb_low_90:.2f}<${min_low:.2f} (0.80×P)")
                 failed = True
-        else:
-            reasons.append("missing:bb_low_90")
-            failed = True
+        # If bb_low_90 is missing, skip the stability check rather than hard-fail
 
         if snap.amazon_bb_share_90 is not None:
             if snap.amazon_bb_share_90 > self.cfg.max_amazon_bb_share:

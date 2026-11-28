@@ -214,13 +214,16 @@ class TestStage1Filters:
         assert result.decision == "PASS"
         assert any("amazon_bb_dominant" in r for r in result.reasons)
 
-    def test_missing_field_logs_reason(self):
+    def test_missing_bb_low_skips_stability_check(self):
+        """bb_low_90=None now skips the stability check instead of hard-failing.
+        The product can still become CANDIDATE if everything else passes."""
         cfg = _default_cfg()
         scorer = Scorer(cfg)
         snap = _worked_example_snap()
         snap.bb_low_90 = None
         result = scorer.score(snap)
-        assert any("missing" in r for r in result.reasons)
+        # Should not hard-fail on missing bb_low_90 alone
+        assert not any("missing:bb_low_90" in r for r in result.reasons)
 
     def test_all_reasons_logged_not_just_first(self):
         """All failing Stage 1 reasons must be logged."""
