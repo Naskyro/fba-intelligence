@@ -39,7 +39,7 @@ class ScoringConfig:
     min_profit_stressed: Decimal = Decimal("2.50")  # $ min profit at P_stress
     min_roi_stressed: Decimal = Decimal("0.20")     # 20% ROI on landed, stressed
     min_profit_today: Decimal = Decimal("4.00")     # $ min profit at P
-    min_roi_today: Decimal = Decimal("0.35")        # 35% ROI on landed, today
+    min_roi_today: Decimal = Decimal("0.25")        # 25% ROI on landed, today (RA realistic)
 
     # Stage 1 thresholds
     min_price: Decimal = Decimal("15.00")
@@ -49,7 +49,9 @@ class ScoringConfig:
     max_amazon_bb_share: Decimal = Decimal("0.30")  # Amazon's BB share ≤ 30%
 
     # Stage 2 thresholds
-    max_competitive_fba: int = 6
+    # RA sweet spot ($20-$50): up to 15 competitive FBA sellers is normal
+    # for high-velocity items; above 15 the listing is saturated
+    max_competitive_fba: int = 15
     max_fba_offer_growth_30d: Decimal = Decimal("0.50")  # 50% growth allowed
 
     # Excluded lists (slugs)

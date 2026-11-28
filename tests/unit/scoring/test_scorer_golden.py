@@ -238,9 +238,10 @@ class TestStage1Filters:
 
 class TestStage2Filters:
     def test_pass_on_too_many_competitive_fba(self):
+        # Threshold is now 15; use 20 to reliably trigger
         cfg = _default_cfg()
         scorer = Scorer(cfg)
-        snap = _worked_example_snap(competitive_fba=10, bb_low_90=Decimal("22.49"))
+        snap = _worked_example_snap(competitive_fba=20, bb_low_90=Decimal("22.49"))
         result = scorer.score(snap)
         assert result.decision == "PASS"
         assert any("too_competitive" in r for r in result.reasons)
