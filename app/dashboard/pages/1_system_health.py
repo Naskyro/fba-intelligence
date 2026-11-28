@@ -4,7 +4,8 @@ from __future__ import annotations
 import streamlit as st
 
 st.set_page_config(page_title="System Health | FBA Intelligence", layout="wide")
-st.title("🩺 System Health")
+from app.dashboard.ui import apply_theme; apply_theme()
+st.markdown("## 🩺 System Health")
 
 
 def _db_status() -> str:

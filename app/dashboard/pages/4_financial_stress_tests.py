@@ -6,7 +6,8 @@ from decimal import Decimal
 import streamlit as st
 
 st.set_page_config(page_title="Financial Stress Tests | FBA Intelligence", layout="wide")
-st.title("📊 Financial Stress Tests")
+from app.dashboard.ui import apply_theme; apply_theme()
+st.markdown("## 📊 Financial Stress Tests")
 st.caption(
     "Scenarios A–E are pure transformations of the base assumptions. "
     "Results are hypothetical and do not predict actual outcomes."

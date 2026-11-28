@@ -6,7 +6,8 @@ from decimal import Decimal
 import streamlit as st
 
 st.set_page_config(page_title="RA Scanner | FBA Intelligence", layout="wide")
-st.title("RA Scanner")
+from app.dashboard.ui import apply_theme; apply_theme()
+st.markdown("## RA Scanner")
 st.caption(
     "Enter ASINs you found at a retailer. The tool checks the buy-box price, "
     "calculates your ROI, verifies gating status, and ranks by opportunity."

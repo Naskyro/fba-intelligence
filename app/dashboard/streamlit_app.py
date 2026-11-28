@@ -27,7 +27,10 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
+from app.dashboard.ui import apply_theme, status_badge
+
 settings = get_settings()
+apply_theme()
 
 # Auto-create all DB tables on startup (safe to run repeatedly)
 try:
@@ -47,42 +50,63 @@ def _env_badge() -> str:
 
 
 def main() -> None:
-    st.title("📦 FBA Intelligence")
-    st.caption(f"Private research tool — {_env_badge()}")
+    st.markdown("# FBA Intelligence")
+    st.markdown(f'<p style="color:#5a6478;margin-top:-10px;margin-bottom:20px;">Private research tool &nbsp;·&nbsp; {_env_badge()}</p>', unsafe_allow_html=True)
 
-    st.markdown("""
-    Use the sidebar pages to navigate:
-
-    | Page | Purpose |
-    |------|---------|
-    | 🩺 System Health | Ingestion status, token accounting, job history |
-    | 🔎 Data Explorer | Browse collected product data and history |
-    | 💰 Financial Calculator | Unit economics with configurable assumptions |
-    | 📊 Financial Stress Tests | Scenario A–E and cash-flow simulation |
-    | 📋 Watchlist & Research | Candidates, notes, and research checklist |
-    """)
-
-    # Quick status panel
+    # Status row
     col1, col2, col3 = st.columns(3)
     with col1:
-        api_status = "✅ Configured" if settings.keepa_has_credentials else "⚠️ Not configured"
-        st.metric("Keepa API", api_status)
+        ok = settings.keepa_has_credentials
+        st.metric("Keepa API", "Configured" if ok else "Not configured", delta="live" if settings.keepa_live_permitted else None)
     with col2:
-        live = "🔴 LIVE" if settings.keepa_live_permitted else "⚪ Offline"
-        st.metric("Live mode", live)
+        st.metric("Scan mode", "LIVE" if settings.keepa_live_permitted else "Offline")
     with col3:
-        raw_storage = "⚠️ Enabled" if settings.store_raw_payloads else "✅ Disabled (safe)"
-        st.metric("Raw payload storage", raw_storage)
+        st.metric("Raw storage", "Disabled" if not settings.store_raw_payloads else "Enabled")
+
+    st.markdown('<hr style="margin:20px 0">', unsafe_allow_html=True)
+
+    # Nav cards
+    st.markdown("### Navigate")
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        st.markdown("""
+<div style="background:#161b25;border:1px solid #252d3d;border-radius:12px;padding:18px 20px;margin-bottom:10px;">
+<div style="font-size:1.3rem">🩺</div>
+<div style="font-weight:600;color:#e8eaf0;margin:4px 0 2px;">System Health</div>
+<div style="font-size:0.78rem;color:#5a6478;">Database, token budget, job history</div>
+</div>
+<div style="background:#161b25;border:1px solid #252d3d;border-radius:12px;padding:18px 20px;">
+<div style="font-size:1.3rem">🔎</div>
+<div style="font-weight:600;color:#e8eaf0;margin:4px 0 2px;">Data Explorer</div>
+<div style="font-size:0.78rem;color:#5a6478;">Browse all scanned products</div>
+</div>""", unsafe_allow_html=True)
+    with c2:
+        st.markdown("""
+<div style="background:#161b25;border:1px solid #252d3d;border-radius:12px;padding:18px 20px;margin-bottom:10px;">
+<div style="font-size:1.3rem">💰</div>
+<div style="font-weight:600;color:#e8eaf0;margin:4px 0 2px;">Financial Calculator</div>
+<div style="font-size:0.78rem;color:#5a6478;">Unit economics, fees, ROI</div>
+</div>
+<div style="background:#161b25;border:1px solid #252d3d;border-radius:12px;padding:18px 20px;">
+<div style="font-size:1.3rem">📊</div>
+<div style="font-weight:600;color:#e8eaf0;margin:4px 0 2px;">Stress Tests</div>
+<div style="font-size:0.78rem;color:#5a6478;">Scenarios A–E, cash-flow simulation</div>
+</div>""", unsafe_allow_html=True)
+    with c3:
+        st.markdown("""
+<div style="background:#1a1500;border:1px solid #FF990044;border-radius:12px;padding:18px 20px;margin-bottom:10px;">
+<div style="font-size:1.3rem">🏆</div>
+<div style="font-weight:600;color:#FF9900;margin:4px 0 2px;">RA Candidates</div>
+<div style="font-size:0.78rem;color:#7a6a3a;">Top-ranked deals — start here</div>
+</div>
+<div style="background:#161b25;border:1px solid #252d3d;border-radius:12px;padding:18px 20px;">
+<div style="font-size:1.3rem">📈</div>
+<div style="font-weight:600;color:#e8eaf0;margin:4px 0 2px;">Scoreboard</div>
+<div style="font-size:0.78rem;color:#5a6478;">Paper trade P&L tracker</div>
+</div>""", unsafe_allow_html=True)
 
     if not settings.keepa_has_credentials:
-        st.info(
-            "Keepa API key is not configured. "
-            "Set KEEPA_API_KEY in your .env file when you are ready to begin live data collection."
-        )
-    if settings.keepa_live_permitted:
-        st.warning(
-            "⚠️ Live mode is enabled. API requests will consume real tokens from your budget."
-        )
+        st.info("Set KEEPA_API_KEY in Railway Variables to enable live scanning.")
 
 
 if __name__ == "__main__":

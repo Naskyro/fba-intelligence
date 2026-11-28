@@ -8,7 +8,8 @@ from pathlib import Path
 import streamlit as st
 
 st.set_page_config(page_title="Scoreboard | FBA Intelligence", layout="wide")
-st.title("Paper Trading — Scoreboard & Portfolio")
+from app.dashboard.ui import apply_theme; apply_theme()
+st.markdown("## 📈 Paper Trading — Scoreboard")
 
 REPO      = Path(__file__).resolve().parents[3]
 PORT_FILE = REPO / "digests" / "portfolio.json"

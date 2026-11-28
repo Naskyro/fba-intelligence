@@ -8,7 +8,8 @@ from pathlib import Path
 import streamlit as st
 
 st.set_page_config(page_title="Candidates | FBA Intelligence", layout="wide")
-st.title("Top RA Candidates")
+from app.dashboard.ui import apply_theme; apply_theme()
+st.markdown("## 🏆 Top RA Candidates")
 st.caption("Automatically ranked by profit potential. No manual input needed.")
 
 from app.providers.seller_amp.links import build_sas_url

@@ -4,7 +4,8 @@ from __future__ import annotations
 import streamlit as st
 
 st.set_page_config(page_title="Watchlist & Research | FBA Intelligence", layout="wide")
-st.title("📋 Watchlist & Research")
+from app.dashboard.ui import apply_theme; apply_theme()
+st.markdown("## 📋 Watchlist & Research")
 st.caption("Track product candidates through your research workflow.")
 
 st.info(

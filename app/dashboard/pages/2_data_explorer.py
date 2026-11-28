@@ -4,7 +4,8 @@ from __future__ import annotations
 import streamlit as st
 
 st.set_page_config(page_title="Data Explorer | FBA Intelligence", layout="wide")
-st.title("🔎 Data Explorer")
+from app.dashboard.ui import apply_theme; apply_theme()
+st.markdown("## 🔎 Data Explorer")
 st.caption("Browse products and historical observations collected from Keepa.")
 
 st.info(

@@ -6,7 +6,8 @@ from decimal import Decimal
 import streamlit as st
 
 st.set_page_config(page_title="Financial Calculator | FBA Intelligence", layout="wide")
-st.title("💰 Financial Calculator")
+from app.dashboard.ui import apply_theme; apply_theme()
+st.markdown("## 💰 Financial Calculator")
 st.caption("All calculations use Decimal arithmetic. Results are based on the assumptions you configure below.")
 
 st.info(
