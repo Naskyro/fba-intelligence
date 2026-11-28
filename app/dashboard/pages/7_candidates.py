@@ -85,6 +85,11 @@ rows = []
 for r in candidates:
     P_raw  = r.get("P") or r.get("bb_price") or 0
     mc_raw = r.get("max_cogs") or 0
+    try:
+        P_raw  = float(P_raw)
+        mc_raw = float(mc_raw)
+    except (TypeError, ValueError):
+        continue
     if not P_raw or P_raw < 1:
         continue
     P      = Decimal(str(P_raw)).quantize(CENT)
