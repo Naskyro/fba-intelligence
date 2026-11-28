@@ -132,18 +132,30 @@ class KeepaClient:
 
     def find_products(
         self,
+        selection: dict[str, Any],
         domain: Optional[int] = None,
-        **finder_params: Any,
     ) -> dict[str, Any]:
-        """Call the Product Finder endpoint.
+        """Call the Product Finder (/query) endpoint.
 
         Base cost: 10 tokens + 1 per 100 ASINs returned.
+
+        Parameters
+        ----------
+        selection : dict
+            Product Finder filter JSON — see Keepa API docs for valid fields.
+            e.g. {"categories_include": [1055398], "sort": [["current_SALES","asc"]],
+                  "current_NEW_gte": 1500, "current_NEW_lte": 7500, "page": 0}
+        domain : int, optional
+            Keepa domain (default: from settings; 1=US).
         """
         self._check_live_permitted()
-        estimated_cost = 50  # conservative estimate before we know the result count
-        params = dict(finder_params)
-        params["domain"] = domain or self._settings.keepa_domain
-        return self._request("finder", params, estimated_cost)
+        estimated_cost = 50  # conservative; actual = 10 + 1/100 ASINs returned
+        # Pass selection as a plain string — httpx will URL-encode it once in the query string
+        query_params: dict[str, Any] = {
+            "domain": domain or self._settings.keepa_domain,
+            "selection": json.dumps(selection, separators=(",", ":")),
+        }
+        return self._request("query", query_params, estimated_cost)
 
     def get_category(self, category_id: int, domain: Optional[int] = None) -> dict[str, Any]:
         """Retrieve category metadata (1 token)."""
