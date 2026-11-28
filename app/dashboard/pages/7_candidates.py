@@ -1,245 +1,188 @@
-"""Paper Trading — Candidates dashboard page.
-
-Loads the latest scan JSON (from scripts/live_scan.py) and shows each
-candidate with a live ROI calculator — enter your source cost and see
-profit, ROI, and max COGS update instantly.  One-click Seller Amp links
-open the SAS web app pre-filled with the ASIN and your prices.
-"""
+"""RA Candidates — fully automatic ranking, pricing, and sourcing guidance."""
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
 import streamlit as st
 
 st.set_page_config(page_title="Candidates | FBA Intelligence", layout="wide")
-st.title("RA Candidates")
-st.caption("From the latest Keepa scan — ranked by headroom (max\_cogs / Buy Box price).")
+st.title("Top RA Candidates")
+st.caption("Automatically ranked by profit potential. No manual input needed.")
 
 from app.providers.seller_amp.links import build_sas_url
 
-REPO      = Path(__file__).resolve().parents[3]
-DIGESTS   = REPO / "digests"
-CENT      = Decimal("0.01")
-REFERRAL  = Decimal("0.15")   # default 15% referral
+REPO    = Path(__file__).resolve().parents[3]
+DIGESTS = REPO / "digests"
+CENT    = Decimal("0.01")
 
+# ── Where to look by category ───────────────────────────────────────────────
+_SOURCE_HINTS = {
+    "kitchen":           "Walmart, Target, TJ Maxx",
+    "home":              "Walmart, HomeGoods, Target",
+    "bedding":           "Walmart, Target, Burlington",
+    "sports":            "Walmart, Dick's Sporting Goods, Target",
+    "outdoor":           "Walmart, Dick's Sporting Goods",
+    "fitness":           "Walmart, Target, Dick's Sporting Goods",
+    "tools":             "Walmart, Home Depot, Lowe's",
+    "office":            "Walmart, Staples, Target",
+    "baby":              "Walmart, Target, Burlington",
+    "toys":              "Walmart, Target, Five Below",
+    "arts":              "Walmart, Michaels, Target",
+    "musical":           "Walmart, Guitar Center",
+    "luggage":           "TJ Maxx, Marshalls, Walmart",
+    "automotive":        "Walmart, AutoZone, O'Reilly",
+    "health":            "Walmart, CVS, Target",
+    "industrial":        "Walmart, Home Depot",
+    "patio":             "Walmart, Home Depot, Target",
+    "pet":               "Walmart, PetSmart, Target",
+    "gaming":            "Walmart, Target, Best Buy",
+}
 
-def _load_latest_scan() -> tuple[list[dict], str]:
+def _source_hint(category: str) -> str:
+    cat = (category or "").lower()
+    for key, hint in _SOURCE_HINTS.items():
+        if key in cat:
+            return hint
+    return "Walmart, Target, TJ Maxx"
+
+def _fba_fee(weight_oz: float) -> Decimal:
+    if weight_oz <= 4:   return Decimal("3.06")
+    if weight_oz <= 8:   return Decimal("3.15")
+    if weight_oz <= 12:  return Decimal("3.61")
+    if weight_oz <= 16:  return Decimal("4.35")
+    if weight_oz <= 20:  return Decimal("5.10")
+    if weight_oz <= 48:  return Decimal("6.75")
+    return Decimal("9.73")
+
+def _fees(P: Decimal, weight_oz: float) -> Decimal:
+    return (P * Decimal("0.15")).quantize(CENT) + _fba_fee(weight_oz)
+
+def _load_candidates() -> tuple[list[dict], str]:
     files = sorted(DIGESTS.glob("scan_*.json"), reverse=True)
     if not files:
         return [], ""
     with open(files[0], encoding="utf-8") as f:
         data = json.load(f)
-    fname = files[0].name
+    fname = files[0].stem
     all_scored = data.get("all_scored") or []
     candidates = [r for r in all_scored if r.get("decision") in ("CANDIDATE", "BUY")]
     if not candidates:
         candidates = data.get("candidates") or []
     return candidates, fname
 
-
-def _roi(source_cost: Decimal, sell_price: Decimal, fees: Decimal) -> Decimal:
-    payout = sell_price - fees
-    profit = payout - source_cost
-    if source_cost <= 0:
-        return Decimal("0")
-    return (profit / source_cost * 100).quantize(Decimal("0.1"), ROUND_HALF_UP)
-
-
-def _fees_from_P(P: Decimal, weight_oz: float) -> Decimal:
-    """Rough fee estimate: referral (15%) + FBA by weight tier."""
-    referral = (P * REFERRAL).quantize(CENT, ROUND_HALF_UP)
-    # FBA rate by weight (approximate 2026 rates)
-    if weight_oz <= 4:
-        fba = Decimal("3.06")
-    elif weight_oz <= 8:
-        fba = Decimal("3.15")
-    elif weight_oz <= 12:
-        fba = Decimal("3.61")
-    elif weight_oz <= 16:
-        fba = Decimal("4.35")
-    elif weight_oz <= 20:
-        fba = Decimal("5.10")
-    elif weight_oz <= 48:
-        fba = Decimal("6.75")
-    else:
-        fba = Decimal("9.73")
-    return referral + fba
-
-
-# ── Load data ──────────────────────────────────────────────────────────────
-candidates, scan_file = _load_latest_scan()
+candidates, scan_id = _load_candidates()
 
 if not candidates:
-    st.warning(
-        "No scan data found.  Run the scanner first:\n\n"
-        "```\npython scripts/live_scan.py --budget 400\n```"
-    )
+    st.warning("No candidates yet. The daily scan runs every morning at 8AM UTC and will populate this page automatically.")
+    st.info("To run a scan right now, go to Railway → fba-intelligence → Console and run:\n\n`python scripts/railway_daily.py`")
     st.stop()
 
-# Sort: headroom desc, my_30d desc
-def _sort(r):
-    mc = float(r.get("max_cogs") or 0)
-    p  = float(r.get("P") or 1)
-    m  = float(r.get("my_30d") or 0)
-    return (-(mc / p if p > 0 else 0), -m)
+# ── Enrich each candidate with auto-calculated values ───────────────────────
+rows = []
+for r in candidates:
+    P_raw  = r.get("P") or r.get("bb_price") or 0
+    mc_raw = r.get("max_cogs") or 0
+    if not P_raw or P_raw < 1:
+        continue
+    P      = Decimal(str(P_raw)).quantize(CENT)
+    mc     = Decimal(str(mc_raw)).quantize(CENT)
+    weight = float(r.get("weight_oz") or 16)
+    fees   = _fees(P, weight)
+    payout = (P - fees).quantize(CENT)
 
-candidates.sort(key=_sort)
+    # Target buy price = 85% of max_cogs (leaves a margin buffer)
+    target_buy = (mc * Decimal("0.85")).quantize(CENT)
+    if target_buy <= 0:
+        target_buy = (payout * Decimal("0.60")).quantize(CENT)
 
-tokens_used = 0
-try:
-    path = sorted(DIGESTS.glob("scan_*.json"), reverse=True)[0]
-    with open(path, encoding="utf-8") as f:
-        tokens_used = json.load(f).get("tokens_used", 0)
-except Exception:
-    pass
+    profit = (payout - target_buy).quantize(CENT)
+    roi    = (profit / target_buy * 100).quantize(Decimal("0.1")) if target_buy > 0 else Decimal("0")
+    m30    = float(r.get("my_30d") or r.get("monthly_sold") or 0)
+    monthly_profit = float(profit) * m30 if m30 > 0 else 0.0
 
-col1, col2, col3 = st.columns(3)
-col1.metric("Candidates", len(candidates))
-col2.metric("Scan file", scan_file)
-col3.metric("Keepa tokens used", tokens_used)
+    rows.append({
+        "rank_score":     float(roi) * min(m30, 200),   # roi × velocity
+        "asin":           r.get("asin", ""),
+        "title":          (r.get("title") or r.get("asin", "")).encode("ascii","replace").decode("ascii")[:60],
+        "category":       r.get("category", ""),
+        "decision":       r.get("decision", "CANDIDATE"),
+        "P":              P,
+        "target_buy":     target_buy,
+        "max_cogs":       mc,
+        "fees":           fees,
+        "payout":         payout,
+        "profit":         profit,
+        "roi":            roi,
+        "m30":            m30,
+        "monthly_profit": monthly_profit,
+        "weight":         weight,
+        "fba_count":      r.get("count_new") or r.get("competitive_fba") or "?",
+        "source_hint":    _source_hint(r.get("category", "")),
+        "amazon_on":      r.get("amazon_on_listing", False),
+    })
 
-st.caption(
-    "**Eligibility:** To see gating status in Seller Amp, install the "
-    "[SAS Chrome extension](https://selleramp.com) and connect your Seller Central "
-    "account under SAS → Settings → Seller Central.  Then every link below shows "
-    "a green/red eligibility indicator automatically."
-)
+rows.sort(key=lambda x: -x["rank_score"])
+
+# ── Summary bar ─────────────────────────────────────────────────────────────
+col1, col2, col3, col4 = st.columns(4)
+col1.metric("Candidates found", len(rows))
+col2.metric("Best ROI", f"{rows[0]['roi']}%" if rows else "-")
+top_m = f"${rows[0]['monthly_profit']:.0f}/mo" if rows else "-"
+col3.metric("Best monthly profit est.", top_m)
+col4.metric("Scan", scan_id.replace("scan_", ""))
 
 st.divider()
 
-# ── Global source-cost override ────────────────────────────────────────────
-with st.sidebar:
-    st.header("Source Cost Override")
-    st.caption("Set a default cost here — overridden per-item below.")
-    global_cost = st.number_input(
-        "Default source cost ($)", min_value=0.0, value=0.0, step=0.50, format="%.2f"
-    )
-    st.divider()
-    st.markdown("**How to use:**")
-    st.markdown("1. Run `scripts/live_scan.py` to refresh candidates")
-    st.markdown("2. Set your source cost (what you found it for at Walmart/Target)")
-    st.markdown("3. Click **Open in Seller Amp** to verify eligibility + fees")
-    st.markdown("4. If green (eligible), source the product")
-    st.divider()
-    st.markdown("**Integration token (optional)**")
-    st.caption("Email support@selleramp.com to get a tp_integration_token for deeper integration.")
+# ── Ranked candidate cards ───────────────────────────────────────────────────
+for rank, row in enumerate(rows, 1):
+    icon = "🥇" if rank == 1 else "🥈" if rank == 2 else "🥉" if rank == 3 else "🟢" if row["roi"] >= 30 else "🟡"
+    decision_badge = "⭐ TOP PICK" if row["decision"] == "BUY" else ""
 
-st.subheader("Candidates — enter your source cost per item")
+    header = f"{icon} #{rank} — {row['title']}  {decision_badge}"
+    with st.expander(header, expanded=(rank <= 3)):
 
-# ── Per-candidate rows ─────────────────────────────────────────────────────
-for rank, r in enumerate(candidates, 1):
-    asin    = r.get("asin", "")
-    P_raw   = r.get("P")
-    mc_raw  = r.get("max_cogs")
-    m30_raw = r.get("my_30d")
-    P       = Decimal(str(P_raw))  if P_raw  else Decimal("0")
-    mc      = Decimal(str(mc_raw)) if mc_raw else Decimal("0")
-    m30     = float(m30_raw) if m30_raw else 0.0
-    weight  = float(r.get("weight_oz") or 16.0)
-    fees    = _fees_from_P(P, weight) if P > 0 else Decimal("0")
-    payout  = (P - fees).quantize(CENT, ROUND_HALF_UP) if P > 0 else Decimal("0")
+        # Action box — the most important info first
+        st.markdown(f"""
+| | |
+|---|---|
+| **Find it at** | {row['source_hint']} |
+| **Buy it for** | **${float(row['target_buy']):.2f} or less** |
+| **Sell it at** | **${float(row['P']):.2f}** (current Amazon Buy Box) |
+| **Your profit** | **${float(row['profit']):.2f} per unit** |
+| **ROI** | **{row['roi']}%** |
+| **Est. monthly profit** | **${row['monthly_profit']:.0f}** (at ~{row['m30']:.0f} units/mo sold) |
+""")
 
-    headroom = f"{float(mc)/float(P):.0%}" if mc and P else "n/a"
-    amz_flag = " ⚑ Amazon on listing" if r.get("amazon_on_listing") else ""
-    title    = (r.get("title") or asin).encode("ascii", "replace").decode("ascii")[:55]
-    decision = r.get("decision", "?")
-    icon     = {"CANDIDATE": "🟡", "BUY": "🟢"}.get(decision, "🔴")
-
-    label = f"{icon} #{rank}  {asin}  |  BB=${float(P):.2f}  max\_cogs=${float(mc):.2f}  headroom={headroom}{amz_flag}"
-
-    with st.expander(label, expanded=(rank <= 3)):
-        st.markdown(f"**{title}**")
-        st.caption(f"Category: {r.get('category')}  |  {weight:.1f} oz  |  "
-                   f"{r.get('count_new', '?')} new FBA offers  |  "
-                   f"monthly_sold: {r.get('monthly_sold', 'n/a')}")
-
-        # Row 1: Keepa-derived metrics
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Buy Box (P)", f"${float(P):.2f}")
-        c2.metric("max_cogs", f"${float(mc):.2f}", help="Max you can pay and still hit 30% ROI")
-        c3.metric("my_30d (units)", f"{m30:.0f}")
-        c4.metric("Suggested qty", str(r.get("suggested_qty") or "?"))
+        if row["amazon_on"]:
+            st.warning("⚑ Amazon is currently on this listing — higher risk. Verify in Seller Amp before sourcing.")
 
         st.divider()
 
-        # Row 2: Source cost input + live ROI
-        cost_key = f"cost_{asin}"
-        default_cost = global_cost if global_cost > 0 else 0.0
-        source_cost_val = st.number_input(
-            f"Your source cost for {asin} ($)",
-            min_value=0.0,
-            value=default_cost,
-            step=0.25,
-            format="%.2f",
-            key=cost_key,
-            help="What you can buy it for at Walmart, Target, etc.",
+        # Fee breakdown
+        c1, c2, c3, c4, c5 = st.columns(5)
+        c1.metric("Amazon BB price", f"${float(row['P']):.2f}")
+        c2.metric("FBA + referral fees", f"${float(row['fees']):.2f}")
+        c3.metric("Your payout", f"${float(row['payout']):.2f}")
+        c4.metric("Max you can pay", f"${float(row['max_cogs']):.2f}", help="Absolute ceiling — stay below target buy price")
+        c5.metric("FBA competitors", str(row['fba_count']))
+
+        st.caption(f"ASIN: `{row['asin']}` · Category: {row['category']} · Weight: {row['weight']:.1f} oz")
+
+        sas_url = build_sas_url(
+            row["asin"],
+            source_cost=row["target_buy"],
+            sell_price=row["P"],
         )
-
-        if source_cost_val > 0:
-            sc  = Decimal(str(source_cost_val)).quantize(CENT, ROUND_HALF_UP)
-            roi = _roi(sc, P, fees)
-            profit_per_unit = (payout - sc).quantize(CENT, ROUND_HALF_UP)
-            profit_30d      = float(profit_per_unit) * m30 if m30 > 0 else 0.0
-            margin_pct      = (profit_per_unit / P * 100).quantize(Decimal("0.1")) if P > 0 else Decimal("0")
-
-            viable = roi >= Decimal("30") and sc <= mc
-            status = "✅ VIABLE — above 30% ROI threshold" if viable else "❌ Below 30% ROI — find it cheaper or skip"
-
-            r1, r2, r3, r4 = st.columns(4)
-            r1.metric("ROI", f"{roi}%", delta=f"{float(roi)-30:.1f}% vs 30% min",
-                      delta_color="normal" if viable else "inverse")
-            r2.metric("Profit/unit", f"${float(profit_per_unit):.2f}")
-            r3.metric("Est. 30d profit", f"${profit_30d:.0f}")
-            r4.metric("Margin", f"{margin_pct}%")
-
-            st.info(status)
-
-            if sc > mc:
-                st.warning(
-                    f"Source cost (${float(sc):.2f}) exceeds max_cogs (${float(mc):.2f}).  "
-                    f"You need to find it for at least ${float(mc):.2f} or less."
-                )
-
-            # Build SAS URL with source cost pre-filled
-            sas_url = build_sas_url(asin, source_cost=sc, sell_price=P)
-        else:
-            sas_url = build_sas_url(asin, sell_price=P)
-            st.caption(
-                f"Estimated fees: ${float(fees):.2f}  |  "
-                f"Payout at BB price: ${float(payout):.2f}  |  "
-                f"Max you can pay: **${float(mc):.2f}**"
-            )
-
-        # Seller Amp button
         st.markdown(
             f'<a href="{sas_url}" target="_blank" style="'
-            f'display:inline-block;padding:8px 18px;background:#FF9900;color:white;'
-            f'border-radius:6px;text-decoration:none;font-weight:bold;font-size:14px;">'
-            f'Open in Seller Amp SAS</a>',
+            f'display:inline-block;padding:10px 22px;background:#FF9900;color:white;'
+            f'border-radius:6px;text-decoration:none;font-weight:bold;font-size:15px;margin-top:8px;">'
+            f'✓ Verify in Seller Amp</a>',
             unsafe_allow_html=True,
         )
-        st.caption("Opens Seller Amp pre-filled with ASIN and your prices. "
-                   "Eligibility shows green/red if your Seller Central is connected in SAS settings.")
-
-        # Amazon listing flag
-        if r.get("amazon_on_listing"):
-            st.warning(
-                "Amazon is currently on this listing.  The scorer filtered out "
-                ">30% Amazon BB share — verify in Seller Amp before sourcing."
-            )
-
-        # Filter reasons (if any)
-        reasons = r.get("reasons") or []
-        if reasons:
-            with st.expander("Scoring notes"):
-                for reason in reasons:
-                    st.write(f"- {reason}")
+        st.caption("Opens Seller Amp pre-filled. Shows eligibility (green = you can sell it), live fees, and profit.")
 
 st.divider()
-st.caption(
-    "Refresh candidates: `python scripts/live_scan.py --budget 400`  |  "
-    "Open all in Seller Amp: `python scripts/launch_sas.py`"
-)
+st.caption("Candidates refresh automatically every morning at 8AM UTC. Rankings = ROI × monthly velocity.")
