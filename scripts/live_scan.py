@@ -287,6 +287,22 @@ def _get_with_retry(fn, *args, retries=3, **kwargs):
                 raise
 
 
+def _todays_categories(batch_size: int = 7) -> list[tuple[str, int]]:
+    """Return a rotating batch of categories based on today's date.
+
+    Cycles through all 19 categories so every category gets scanned
+    every 3 days without hammering all 19 at once.
+    """
+    all_cats = list(CATEGORIES.items())
+    day_offset = datetime.now().timetuple().tm_yday  # 1-365
+    start = (day_offset * batch_size) % len(all_cats)
+    batch = all_cats[start:start + batch_size]
+    # Wrap around if near the end of the list
+    if len(batch) < batch_size:
+        batch += all_cats[:batch_size - len(batch)]
+    return batch
+
+
 def run_scan(budget: int = 500) -> list[dict]:
     ledger = BudgetLedger(total_budget=budget)
     rl     = KeepaRateLimiter(plan_rate=settings.keepa_plan_rate)
@@ -296,22 +312,24 @@ def run_scan(budget: int = 500) -> list[dict]:
     all_results: list[dict]     = []
     candidates:  list[dict]     = []
 
-    # Budget split: 35% discovery, 65% scoring
-    discovery_budget = int(budget * 0.35)
-    scoring_budget   = budget - discovery_budget
+    # Fixed discovery cap: 7 categories × 10 tokens = 70 tokens max for discovery
+    # Leaves the rest for scoring
+    todays_cats    = _todays_categories(batch_size=7)
+    discovery_cap  = len(todays_cats) * 12  # 12 tokens per cat (1 category + 10 PF + buffer)
+    scoring_budget = budget - discovery_cap
 
-    print(f"\nFBA Intelligence — Wide Scan ($20-$50, {len(CATEGORIES)} categories)")
-    print(f"Budget: {budget} tokens  ({discovery_budget} discovery / {scoring_budget} scoring)")
+    print(f"\nFBA Intelligence — Wide Scan ($20-$50)")
+    print(f"Budget: {budget} tokens  |  Categories today: {len(todays_cats)}")
     print(f"Timestamp: {datetime.now().strftime('%Y-%m-%d %H:%M')}")
     print("=" * 70)
 
     with KeepaClient(ledger=ledger, rate_limiter=rl) as client:
 
-        # ── Phase 1: Best Sellers (guaranteed Keepa data) ─────────────────
-        print(f"\n[PHASE 1] Best Sellers across {len(CATEGORIES)} categories")
-        for cat_name, cat_id in CATEGORIES.items():
-            if ledger.available < discovery_budget * 0.05:
-                print(f"  [BUDGET] Discovery cap reached")
+        # ── Phase 1: Discovery (Best Sellers → Product Finder fallback) ───
+        print(f"\n[PHASE 1] Scanning {len(todays_cats)} categories")
+        for cat_name, cat_id in todays_cats:
+            if ledger.available < scoring_budget:
+                print(f"  [BUDGET] Saving remaining tokens for scoring")
                 break
             try:
                 resp = _get_with_retry(client.get_category, cat_id)
@@ -328,36 +346,38 @@ def run_scan(budget: int = 500) -> list[dict]:
 
                 bs_obj   = cat_data.get("bestSellersList") or {}
                 bs_asins = bs_obj.get("bestSellersList") or []
-                new      = [a for a in bs_asins if a not in asin_to_cat][:50]
+                new      = [a for a in bs_asins if a not in asin_to_cat][:30]
                 for a in new:
                     asin_to_cat[a] = slug
                     all_asins.append(a)
                 tl = resp.get("tokensLeft", "?")
-                if new:
-                    print(f"  {cat_name[:30]:<30} +{len(new):>3} ASINs | {tl} tokens left")
-                else:
-                    print(f"  {cat_name[:30]:<30} no best sellers data, trying Product Finder")
 
-                # Always try Product Finder for this category to supplement
-                if ledger.available > 15:
-                    sel = {
-                        "categories_include": [cat_id],
-                        "sort":               [["current_SALES", "asc"]],
-                        "current_NEW_gte":    PF_PRICE_MIN,
-                        "current_NEW_lte":    PF_PRICE_MAX,
-                        "current_SALES_lte":  PF_BSR_MAX,
-                        "page": 0, "perPage": 50,
-                    }
-                    try:
-                        fr   = _get_with_retry(client.find_products, selection=sel)
-                        more = [a for a in fr.get("asinList", []) if a not in asin_to_cat][:30]
-                        for a in more:
-                            asin_to_cat[a] = slug
-                            all_asins.append(a)
-                        if more:
-                            print(f"  {cat_name[:30]:<30}  PF +{len(more):>3} ASINs")
-                    except Exception:
-                        pass  # PF failure is non-fatal
+                if new:
+                    print(f"  {cat_name[:30]:<30} BS +{len(new):>3} ASINs | {tl} left")
+                else:
+                    # Best sellers empty — use Product Finder as fallback only
+                    if ledger.available > scoring_budget + 10:
+                        sel = {
+                            "categories_include": [cat_id],
+                            "sort":               [["current_SALES", "asc"]],
+                            "current_NEW_gte":    PF_PRICE_MIN,
+                            "current_NEW_lte":    PF_PRICE_MAX,
+                            "current_SALES_lte":  PF_BSR_MAX,
+                            "page": 0, "perPage": 20,
+                        }
+                        try:
+                            time.sleep(1)  # brief pause to avoid rate limit burst
+                            fr   = _get_with_retry(client.find_products, selection=sel)
+                            more = [a for a in fr.get("asinList", []) if a not in asin_to_cat][:20]
+                            for a in more:
+                                asin_to_cat[a] = slug
+                                all_asins.append(a)
+                            tl2 = fr.get("tokensLeft", "?")
+                            print(f"  {cat_name[:30]:<30} PF +{len(more):>3} ASINs | {tl2} left")
+                        except Exception:
+                            print(f"  {cat_name[:30]:<30} PF failed, skipping")
+                    else:
+                        print(f"  {cat_name[:30]:<30} no BS data, skipping PF (budget low)")
 
             except Exception as exc:
                 print(f"  {cat_name[:30]:<30} ERROR: {exc}")
