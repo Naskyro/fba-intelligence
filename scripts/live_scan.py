@@ -372,16 +372,28 @@ def run_scan(budget: int = 1000) -> list[dict]:
         print(f"\n[PHASE 2] Scoring {len(unique)} unique ASINs | {ledger.available} tokens left")
         print("-" * 70)
 
+        keepa_tokens_left = None  # track Keepa's real balance from API responses
+
         max_to_score = min(len(unique), scoring_budget)
         for i in range(0, max_to_score, 20):
             batch = unique[i:i + 20]
+
+            # Check our internal ledger
             if ledger.available < len(batch) + 2:
-                print(f"  [BUDGET] Only {ledger.available} tokens — stopping")
+                print(f"  [BUDGET] Budget ledger empty ({ledger.available}) — stopping")
                 break
+
+            # Check Keepa's real token balance from last response — stop before going negative
+            if keepa_tokens_left is not None and keepa_tokens_left < 25:
+                mins_to_wait = round((25 - keepa_tokens_left) / settings.keepa_plan_rate, 1)
+                print(f"  [RATE LIMIT] Keepa reports only {keepa_tokens_left} tokens left — need ~{mins_to_wait} min to refill. Stopping cleanly.")
+                break
+
             try:
                 resp  = _get_with_retry(client.get_products, batch, history=False, stats=90)
                 prods = resp.get("products", [])
                 tl    = resp.get("tokensLeft", "?")
+                keepa_tokens_left = tl if isinstance(tl, int) else None
                 bc    = 0
                 for prod in prods:
                     asin = (prod.get("asin") or "").strip()
