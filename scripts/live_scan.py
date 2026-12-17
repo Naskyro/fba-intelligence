@@ -65,6 +65,7 @@ CATEGORIES: dict[str, int] = {
     "Automotive":               15684181,
     "Health & Household":       3760911,
     "Industrial & Scientific":  16310091,
+    "Games & Accessories":      166220011,
 }
 
 # ── Price band for discovery (Product Finder fallback) ─────────────────────
@@ -164,9 +165,10 @@ def _get_with_retry(fn, *args, retries=3, **kwargs):
                 raise
 
 
-def _pf_selection(brands: list[str]) -> dict:
+def _pf_selection(brands: list[str] | None = None, cat_id: int | None = None) -> dict:
+    scope = {"brand": brands} if brands else {"categories_include": [cat_id]}
     return {
-        "brand":                         brands,
+        **scope,
         "current_BUY_BOX_SHIPPING_gte":  PF_PRICE_MIN,
         "current_BUY_BOX_SHIPPING_lte":  PF_PRICE_MAX,
         "current_SALES_gte":             1,
@@ -196,7 +198,7 @@ def _verify_product(prod: dict, cat_slug: str) -> dict | None:
     if len(asin) != 10:
         return None
     brand = (prod.get("brand") or "").strip()
-    if _is_gated_brand(brand):
+    if not settings.sp_api_configured and _is_gated_brand(brand):
         return None
     if _is_multipack(prod.get("title") or "", prod.get("numberOfItems"), prod.get("packageQuantity")):
         return None
@@ -499,15 +501,22 @@ def run_scan(budget: int = 1000) -> list[dict]:
     ledger = BudgetLedger(total_budget=budget)
     rl     = KeepaRateLimiter(plan_rate=settings.keepa_plan_rate)
 
-    learned_gated = _gated_brands_learned(_load_brand_stats())
-    brands        = [b for b in all_retail_brands() if b not in learned_gated]
+    stats         = _load_brand_stats()
+    learned_gated = _gated_brands_learned(stats)
+    open_brands   = sorted((b for b, v in stats.items() if v.get("eligible", 0) > 0),
+                           key=lambda b: -stats[b]["eligible"])
+    if open_brands:
+        print(f"Prioritising {len(open_brands)} brands confirmed eligible for your account")
+    seen_b: set[str] = set()
+    brands = [b for b in open_brands + all_retail_brands()
+              if b not in learned_gated and not (b.lower() in seen_b or seen_b.add(b.lower()))]
     if learned_gated:
         print(f"Skipping {len(learned_gated)} brands already known to be gated for your account")
     groups        = [brands[i:i + BRANDS_PER_QUERY] for i in range(0, len(brands), BRANDS_PER_QUERY)]
     verify_budget = budget - len(groups) * DISCOVERY_COST - SELLER_RESERVE
     per_group     = max(5, int(verify_budget * 0.6) // VERIFY_COST // len(groups))
 
-    print(f"\nFBA Intelligence — Retail-brand Scan ($20-$50, {len(brands)} store brands)")
+    print(f"\nFBA Intelligence — Scan ($20-$50, {len(brands)} brands + {len(CATEGORIES)} categories)")
     print(f"Budget: {budget} tokens | up to {per_group} products per brand group")
     print(f"Filters: real Buy Box, {PF_MIN_FBA_OFFERS}+ FBA sellers, {PF_MIN_BB_WINNERS_90}+ Buy Box winners, Amazon not holding BB")
     print(f"Timestamp: {datetime.now().strftime('%Y-%m-%d %H:%M')}")
@@ -543,6 +552,24 @@ def run_scan(budget: int = 1000) -> list[dict]:
                 time.sleep(1)
             except Exception as exc:
                 print(f"  {label:<34} ERROR: {exc}")
+
+        # Category sweep: finds brands outside the list; Amazon eligibility decides what's sellable
+        if settings.sp_api_configured:
+            print("\n[PHASE 1] Discovery by category")
+            for cat_name, cat_id in CATEGORIES.items():
+                if keepa_left is not None and keepa_left < DISCOVERY_COST + 250:
+                    print(f"  [BUDGET] Keeping {keepa_left} tokens for verification — stopping category sweep")
+                    break
+                try:
+                    fr = _get_with_retry(client.find_products, selection=_pf_selection(cat_id=cat_id))
+                    keepa_left = fr.get("tokensLeft", keepa_left)
+                    new = [a for a in (fr.get("asinList") or []) if a not in asin_to_cat]
+                    for a in new:
+                        asin_to_cat[a] = ""
+                    print(f"  {cat_name[:34]:<34} {fr.get('totalResults', 0):>5} match | new {len(new):>2} | {keepa_left} left")
+                    time.sleep(1)
+                except Exception as exc:
+                    print(f"  {cat_name[:34]:<34} ERROR: {exc}")
 
         asins = list(asin_to_cat)
         eligibility: dict[str, object] = {}
