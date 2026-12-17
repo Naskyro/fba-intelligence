@@ -12,6 +12,17 @@ Brands known to gate new sellers live in GATED_BRANDS in scripts/live_scan.py an
 removed automatically. Edit freely.
 """
 
+# Retailer-owned brands. Every third-party seller on these listings bought them in a store,
+# so the listings are arbitrage by definition and their small sellers are new RA sellers whose
+# storefronts reveal brands that newer accounts can list ("brand foundation" method).
+STORE_BRANDS: list[str] = [
+    "Great Value", "Equate", "Mainstays", "Pen+Gear", "Parent's Choice", "Hyper Tough", "Ozark Trail",
+    "onn.", "Spring Valley", "Ol' Roy", "Special Kitty", "Holiday Time", "Better Homes & Gardens",
+    "Way to Celebrate", "Athletic Works", "up & up", "Good & Gather", "Market Pantry", "Threshold",
+    "Room Essentials", "Brightroom", "Made By Design", "Pillowfort", "Sun Squad", "Hearth & Hand",
+    "Bullseye's Playground", "Mondo Llama", "Kirkland Signature", "Member's Mark", "CVS Health",
+    "Walgreens", "Signature Select", "Simple Truth", "Kroger", ]
+
 RETAIL_BRANDS: dict[str, list[str]] = {
     "Walmart / Target": [
         "Rubbermaid", "Sterilite", "OXO", "Hamilton Beach", "Mr. Coffee", "Crock-Pot",
@@ -58,7 +69,7 @@ RETAIL_BRANDS: dict[str, list[str]] = {
 
 def all_retail_brands() -> list[str]:
     seen: dict[str, None] = {}
-    for brands in RETAIL_BRANDS.values():
+    for brands in [STORE_BRANDS, *RETAIL_BRANDS.values()]:
         for b in brands:
             seen.setdefault(b, None)
     return list(seen)
@@ -66,6 +77,8 @@ def all_retail_brands() -> list[str]:
 
 def brand_group(brand: str) -> str:
     b = brand.lower()
+    if any(b == x.lower() for x in STORE_BRANDS):
+        return "Store brand"
     for group, brands in RETAIL_BRANDS.items():
         if any(b == x.lower() for x in brands):
             return group

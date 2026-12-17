@@ -33,7 +33,7 @@ from app.providers.keepa.rate_limiter import KeepaRateLimiter
 from app.core.scoring.scorer import AsinSnapshot, Scorer, ScoringConfig
 from app.core.scoring.fee_card import LARGE_STANDARD
 from app.providers.seller_amp.links import build_sas_url
-from app.core.sourcing.retail_brands import all_retail_brands, brand_group
+from app.core.sourcing.retail_brands import STORE_BRANDS, all_retail_brands, brand_group
 from app.providers.amazon_sp.eligibility import EligibilityStatus, check_eligibility
 from app.providers.amazon_sp.market import fee_estimates, live_offers
 from app.providers.amazon_sp.catalog import catalog_lookup, store_links
@@ -116,6 +116,9 @@ PF_MAX_RANK          = 150_000
 PF_MIN_FBA_OFFERS    = 3     # 3+ FBA sellers live right now
 PF_MIN_BB_WINNERS_90 = 3     # 3+ different sellers won the Buy Box in 90 days
 MAX_TOP_SELLER_SHARE = 0.80
+MIN_LISTING_AGE_DAYS = 365   # brand-new listings with odd branding get pulled; avoid
+FLAT_PRICE_PCT       = 2.0   # Buy Box that never moves (<2% 90d range) + few winners = private label
+SMALL_SELLER_RATINGS = 50    # lifetime ratings below this = newer seller (brand foundation)
 MIN_MY_UNITS_30D     = 5     # your estimated sales/month after sharing the Buy Box  # one seller holding >80% of the Buy Box = PL / brand-controlled
 
 BRANDS_PER_QUERY = 15  # retail brands per Product Finder call
@@ -231,6 +234,13 @@ def _verify_product(prod: dict, cat_slug: str) -> dict | None:
     rank       = _at(cur, I_SALES)
     monthly    = prod.get("monthlySold")
     monthly_ok = isinstance(monthly, int) and monthly > 0
+    listed = prod.get("listedSince") or prod.get("trackingSince")
+    age_days = None
+    if isinstance(listed, int) and listed > 0:
+        keepa_now = (datetime.now(timezone.utc) - datetime(2011, 1, 1, tzinfo=timezone.utc)).total_seconds() / 60
+        age_days = int((keepa_now - listed) / 1440)
+    bb_max_90 = _cents(_at(st.get("max") or [], I_BUY_BOX))
+    fluct_pct = round(float((bb_max_90 - true_low) / bb_avg_90) * 100, 1) if bb_max_90 and bb_avg_90 else None
     seller_trend = round((count_new - count_90) / count_90 * 100) if count_90 and count_90 > 0 and count_new > 0 else None
 
     weight_oz = max((prod.get("packageWeight") or 0) * 0.035274, 4.0)
@@ -253,6 +263,12 @@ def _verify_product(prod: dict, cat_slug: str) -> dict | None:
         decision = "PASS"
     if float(result.my_30d or 0) < MIN_MY_UNITS_30D:
         reasons.append(f"low_velocity:your est. share {float(result.my_30d or 0):.0f}/mo<{MIN_MY_UNITS_30D}")
+        decision = "PASS"
+    if age_days is not None and age_days < MIN_LISTING_AGE_DAYS:
+        reasons.append(f"new_listing:{age_days} days old")
+        decision = "PASS"
+    if fluct_pct is not None and fluct_pct < FLAT_PRICE_PCT and bb_winners < 4:
+        reasons.append(f"private_label_risk:flat Buy Box ({fluct_pct}% range)")
         decision = "PASS"
     if bb_winners < 3:
         reasons.append(f"low_bb_rotation:{bb_winners} sellers winning Buy Box")
@@ -279,6 +295,8 @@ def _verify_product(prod: dict, cat_slug: str) -> dict | None:
         "price_stability_pct": round(float(bb_low_90 / bb) * 100, 1),
         "gating_risk": "LOW" if bb_winners >= 3 else "MEDIUM",
         "rank_score": rank_score,
+        "listing_age_days": age_days, "bb_fluctuation_pct": fluct_pct,
+        "bb_max_90": str(bb_max_90) if bb_max_90 else None,
         "sas_url": build_sas_url(asin, sell_price=bb),
     }
 
@@ -431,6 +449,12 @@ def _apply_live_amazon(candidates: list[dict]) -> None:
         if o.get("error"):
             c["live_check"] = "error: " + o["error"]
             continue
+        if o["bb_price"]:
+            bb_now = Decimal(str(o["bb_price"]))
+            peak = Decimal(str(c.get("bb_max_90") or bb_now))
+            c["suggested_price"] = (min(bb_now * Decimal("1.10"), max(peak, bb_now)).quantize(CENT)
+                                    if o["fbm_offers"] > o["fba_offers"] else bb_now)
+        c.update({"live_fbm_offers": o["fbm_offers"]})
         c.update({"live_bb": o["bb_price"], "live_fba_offers": o["fba_offers"],
                   "live_bb_winner_is_fba": o["bb_winner_is_fba"], "live_check": "ok"})
         if not o["bb_price"]:
@@ -467,6 +491,96 @@ def _apply_live_amazon(candidates: list[dict]) -> None:
         velocity = float(c.get("my_30d") or 0)
         c["rank_score"] = round(headroom * 100 * min(velocity / 30, 2.0)
                                 * (1 + 0.1 * min(c.get("bb_winners_90") or 0, 5)), 1)
+
+
+STOREFRONT_CACHE = REPO / "digests" / "storefront_cache.json"
+
+
+def _brand_foundation(client, ledger, max_listings: int = 6, max_storefronts: int = 8,
+                      per_storefront: int = 150) -> None:
+    """Store-brand listings -> their small sellers -> those sellers' storefronts -> brands
+    -> one SP-API eligibility probe per brand. Eligible brands are recorded in BRAND_STATS so
+    discovery prioritises them. Keepa cost ~200 tokens; SP-API calls are free."""
+    stats = _load_brand_stats()
+    try:
+        done = json.loads(STOREFRONT_CACHE.read_text())
+    except Exception:
+        done = {}
+    now = time.time()
+    done = {k: v for k, v in done.items() if now - v < 14 * 86400}   # revisit sellers every 2 weeks
+
+    sel = _pf_selection(brands=STORE_BRANDS)
+    sel.update({"current_BUY_BOX_SHIPPING_gte": 500, "current_BUY_BOX_SHIPPING_lte": 10000})
+    sel.pop("buyBoxStatsSellerCount90_gte", None)
+    fr = _get_with_retry(client.find_products, selection=sel)
+    listings = (fr.get("asinList") or [])[:max_listings]
+    print(f"  store-brand listings: {fr.get('totalResults', 0)} | sampling {len(listings)}")
+    if not listings or ledger.available < len(listings) * 10 + 150:
+        return
+
+    resp = _get_with_retry(client._request, "product",
+                           {"asin": ",".join(listings), "domain": settings.keepa_domain, "stats": 1,
+                            "history": 0, "offers": 20, "only-live-offers": 1},
+                           estimated_cost=len(listings) * 10)
+    sellers: list[str] = []
+    for prod in resp.get("products") or []:
+        offers = prod.get("offers") or []
+        sellers += [offers[i].get("sellerId") for i in (prod.get("liveOffersOrder") or [])
+                    if i < len(offers) and not offers[i].get("isAmazon")]
+    sellers = [x for x in dict.fromkeys(sellers) if x and x not in done][:60]
+    if not sellers:
+        print("  no new sellers to check")
+        return
+
+    info = _get_with_retry(client._request, "seller",
+                           {"seller": ",".join(sellers), "domain": settings.keepa_domain},
+                           estimated_cost=len(sellers)).get("sellers") or {}
+
+    def lifetime(v):
+        rc = v.get("currentRatingCount") or v.get("ratingCount")
+        return rc[-1] if isinstance(rc, list) and rc else (rc if isinstance(rc, int) else 10 ** 6)
+
+    small = sorted((sid for sid, v in info.items() if lifetime(v or {}) < SMALL_SELLER_RATINGS),
+                   key=lambda sid: lifetime(info[sid]))[:max_storefronts]
+    print(f"  {len(sellers)} sellers checked | {len(small)} small sellers (<{SMALL_SELLER_RATINGS} ratings)")
+
+    store_asins: list[str] = []
+    for sid in small:
+        if ledger.available < 12 + 100:
+            break
+        try:
+            r = _get_with_retry(client._request, "seller",
+                                {"seller": sid, "domain": settings.keepa_domain, "storefront": 1}, estimated_cost=10)
+            lst = ((r.get("sellers") or {}).get(sid) or {}).get("asinList") or []
+            store_asins += lst[:per_storefront]
+            done[sid] = now
+            print(f"    {(info[sid] or {}).get('sellerName', sid)[:28]:<28} {lifetime(info[sid]):>3} ratings | {len(lst)} products")
+        except Exception as exc:
+            print(f"    storefront {sid} skipped: {exc}")
+    STOREFRONT_CACHE.parent.mkdir(exist_ok=True)
+    STOREFRONT_CACHE.write_text(json.dumps(done))
+    store_asins = list(dict.fromkeys(store_asins))
+    if not store_asins:
+        return
+
+    catalog = catalog_lookup(settings, store_asins)
+    probe: dict[str, str] = {}
+    for a in store_asins:
+        c = catalog.get(a) or {}
+        b = c.get("brand")
+        if not b or b in probe or b.lower() in ("generic", "unbranded"):
+            continue
+        known = stats.get(b)
+        if known and known.get("ts", 0) > now - ELIG_TTL_DAYS * 86400:
+            continue
+        if _is_multipack(c.get("title", ""), None, c.get("package_quantity")):
+            continue
+        probe[b] = a
+    print(f"  {len(store_asins)} storefront products -> {len(probe)} new brands to probe")
+    elig = _eligibility_map(list(probe.values()))
+    _record_brand_stats(catalog, elig)
+    opened = sorted(b for b, a in probe.items() if elig[a].status == EligibilityStatus.ELIGIBLE)
+    print(f"  brands open for your account: {len(opened)}" + (f" -> {', '.join(opened[:20])}" if opened else ""))
 
 
 def _eligibility_map(asins: list[str]) -> dict:
@@ -510,6 +624,7 @@ def run_scan(budget: int = 1000) -> list[dict]:
     seen_b: set[str] = set()
     brands = [b for b in open_brands + all_retail_brands()
               if b not in learned_gated and not (b.lower() in seen_b or seen_b.add(b.lower()))]
+    seen_b_all = set(brands)
     if learned_gated:
         print(f"Skipping {len(learned_gated)} brands already known to be gated for your account")
     groups        = [brands[i:i + BRANDS_PER_QUERY] for i in range(0, len(brands), BRANDS_PER_QUERY)]
@@ -527,6 +642,19 @@ def run_scan(budget: int = 1000) -> list[dict]:
     keepa_left = None
 
     with KeepaClient(ledger=ledger, rate_limiter=rl) as client:
+        if settings.sp_api_configured:
+            print("\n[PHASE 0] Brand foundation: store brands -> small sellers -> their brands")
+            try:
+                _brand_foundation(client, ledger)
+            except Exception as exc:
+                print(f"  brand foundation skipped: {exc}")
+            stats = _load_brand_stats()
+            learned_gated = _gated_brands_learned(stats)
+            fresh_open = [b for b, v in stats.items() if v.get("eligible", 0) > 0 and b not in seen_b_all]
+            if fresh_open:
+                brands = fresh_open + [b for b in brands if b not in learned_gated]
+                groups = [brands[i:i + BRANDS_PER_QUERY] for i in range(0, len(brands), BRANDS_PER_QUERY)]
+                print(f"  discovery now leads with {len(fresh_open)} newly confirmed brands")
         print("\n[PHASE 1] Discovery by retail brand")
         for gi, group in enumerate(groups, 1):
             if keepa_left is not None and keepa_left < DISCOVERY_COST + 5:

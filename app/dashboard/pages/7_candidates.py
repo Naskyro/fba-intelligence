@@ -19,6 +19,7 @@ from app.providers.seller_amp.links import build_sas_url
 REPO    = Path(__file__).resolve().parents[3]
 DIGESTS = REPO / "digests"
 CENT    = Decimal("0.01")
+SALES_TAX = 0.08   # add tax to cost of goods; never also as a Seller Amp fee
 
 # ── Where to look by category ───────────────────────────────────────────────
 _SOURCE_HINTS = {
@@ -189,6 +190,15 @@ for rank, row in enumerate(rows, 1):
                 f'offer count {trend_txt}<br><span style="color:#7a8494;font-size:0.8rem;">Winning sellers: {names}</span></div>',
                 unsafe_allow_html=True,
             )
+        shelf = float(row["max_cogs"]) / (1 + SALES_TAX)
+        sugg = raw.get("suggested_price")
+        tip = (f" &nbsp;|&nbsp; <b>List at ${float(sugg):.2f}</b> — mostly FBM sellers, FBA gets Buy Box priority"
+               if sugg and float(sugg) > float(row["P"]) + 0.01 else "")
+        st.markdown(
+            f'<div style="background:#161b25;border:1px solid #252d3d;border-radius:8px;padding:10px 14px;margin-bottom:12px;">'
+            f'<b>Max shelf price ${shelf:.2f}</b> before ~{SALES_TAX:.0%} sales tax (tax counts as cost){tip}</div>',
+            unsafe_allow_html=True,
+        )
         if raw.get("pl_warning"):
             st.warning(raw["pl_warning"])
 
