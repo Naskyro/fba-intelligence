@@ -51,6 +51,8 @@ class Settings(BaseSettings):
     sales_tax_rate: float = 0.08       # counted in cost of goods
     price_min: float = 20.0            # Amazon Buy Box sell-price band
     price_max: float = 50.0
+    # "starter" = looser margins to build the first ~200 sales; "strict" = full thresholds
+    scan_mode: str = "starter"
 
     # Retail arbitrage
     ra_min_roi_pct: float = 30.0

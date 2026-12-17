@@ -35,7 +35,7 @@ def test_single_seller_dominant_is_private_label_risk():
 
 
 def test_low_rotation_rejected():
-    r = ls._verify_product(_prod(shares={"A": 60, "B": 40}), "automotive")
+    r = ls._verify_product(_prod(shares={"A": 100}), "automotive")
     assert r["decision"] == "PASS"
     assert any(x.startswith("low_bb_rotation") for x in r["reasons"])
 
@@ -84,7 +84,7 @@ def test_seller_bundles_rejected():
 
 def test_price_band_enforced():
     assert ls._verify_product(_prod(bb=5500), "automotive") is None   # $55 > $50
-    assert ls._verify_product(_prod(bb=1800), "automotive") is None   # $18 < $20
+    assert ls._verify_product(_prod(bb=ls.PF_PRICE_MIN - 100), "automotive") is None   # below the band floor
     assert ls._verify_product(_prod(bb=3000), "automotive") is not None
 
 

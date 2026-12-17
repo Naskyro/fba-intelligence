@@ -40,7 +40,13 @@ from app.providers.amazon_sp.catalog import catalog_lookup, store_links
 import re
 
 settings = get_settings()
-cfg    = ScoringConfig(version="live-scan-v3")
+STARTER = settings.scan_mode.lower() == "starter"
+# Starter mode: thinner but still positive margins to build sales history (account approvals
+# unlock with sales). Eligibility, live Buy Box, 3+ live FBA sellers, PL and stability checks are unchanged.
+cfg    = (ScoringConfig(version="live-scan-starter", min_profit_today=Decimal("2.50"), min_roi_today=Decimal("0.15"),
+                        min_profit_stressed=Decimal("1.50"), min_roi_stressed=Decimal("0.10"),
+                        min_price=Decimal("12.00"), min_monthly_sold=30)
+          if STARTER else ScoringConfig(version="live-scan-v3"))
 scorer = Scorer(cfg)
 CENT   = Decimal("0.01")
 
@@ -69,7 +75,7 @@ CATEGORIES: dict[str, int] = {
 }
 
 # ── Price band for discovery (Product Finder fallback) ─────────────────────
-PF_PRICE_MIN = int(settings.price_min * 100)   # Buy Box band in cents (PRICE_MIN / PRICE_MAX)
+PF_PRICE_MIN = int((min(settings.price_min, 12.0) if STARTER else settings.price_min) * 100)   # Buy Box band in cents (PRICE_MIN / PRICE_MAX)
 PF_PRICE_MAX = int(settings.price_max * 100)
 PF_BSR_MIN   = 500
 PF_BSR_MAX   = 300_000
@@ -114,12 +120,12 @@ I_AMAZON, I_NEW, I_SALES, I_COUNT_NEW, I_BUY_BOX = 0, 1, 3, 11, 18
 # Server-side Product Finder filters — junk never reaches the scoring stage
 PF_MAX_RANK          = 150_000
 PF_MIN_FBA_OFFERS    = 3     # 3+ FBA sellers live right now
-PF_MIN_BB_WINNERS_90 = 3     # 3+ different sellers won the Buy Box in 90 days
+PF_MIN_BB_WINNERS_90 = 2 if STARTER else 3     # 3+ different sellers won the Buy Box in 90 days
 MAX_TOP_SELLER_SHARE = 0.80
 MIN_LISTING_AGE_DAYS = 365   # brand-new listings with odd branding get pulled; avoid
 FLAT_PRICE_PCT       = 2.0   # Buy Box that never moves (<2% 90d range) + few winners = private label
 SMALL_SELLER_RATINGS = 50    # lifetime ratings below this = newer seller (brand foundation)
-MIN_MY_UNITS_30D     = 5     # your estimated sales/month after sharing the Buy Box  # one seller holding >80% of the Buy Box = PL / brand-controlled
+MIN_MY_UNITS_30D     = 3 if STARTER else 5     # your estimated sales/month after sharing the Buy Box  # one seller holding >80% of the Buy Box = PL / brand-controlled
 
 BRANDS_PER_QUERY = 15  # retail brands per Product Finder call
 MIN_LIVE_FBA     = 3   # live FBA sellers (excluding Amazon + brand-named sellers) — SAS flags PL below 3
@@ -272,7 +278,7 @@ def _verify_product(prod: dict, cat_slug: str) -> dict | None:
     if fluct_pct is not None and fluct_pct < FLAT_PRICE_PCT and bb_winners < 4:
         reasons.append(f"private_label_risk:flat Buy Box ({fluct_pct}% range)")
         decision = "PASS"
-    if bb_winners < 3:
+    if bb_winners < PF_MIN_BB_WINNERS_90:
         reasons.append(f"low_bb_rotation:{bb_winners} sellers winning Buy Box")
         decision = "PASS"
 
@@ -295,7 +301,7 @@ def _verify_product(prod: dict, cat_slug: str) -> dict | None:
         "weight_oz": round(weight_oz, 1),
         "bb_avg_90": str(bb_avg_90), "bb_low_90": str(true_low), "bb_avg_30": str(bb_avg_30),
         "price_stability_pct": round(float(bb_low_90 / bb) * 100, 1),
-        "gating_risk": "LOW" if bb_winners >= 3 else "MEDIUM",
+        "gating_risk": "LOW" if bb_winners >= PF_MIN_BB_WINNERS_90 else "MEDIUM",
         "rank_score": rank_score,
         "listing_age_days": age_days, "bb_fluctuation_pct": fluct_pct,
         "bb_max_90": str(bb_max_90) if bb_max_90 else None,
@@ -667,8 +673,9 @@ def run_scan(budget: int = 1000) -> list[dict]:
     verify_budget = budget - len(groups) * DISCOVERY_COST - SELLER_RESERVE
     per_group     = max(5, int(verify_budget * 0.6) // VERIFY_COST // len(groups))
 
-    print(f"\nFBA Intelligence — Scan ($20-$50, {len(brands)} brands + {len(CATEGORIES)} categories)")
+    print(f"\nFBA Intelligence — Scan (${PF_PRICE_MIN // 100}-${PF_PRICE_MAX // 100}, {len(brands)} brands + {len(CATEGORIES)} categories)")
     print(f"Budget: {budget} tokens | up to {per_group} products per brand group")
+    print(f"Mode: {settings.scan_mode.upper()} | ${PF_PRICE_MIN//100}-${PF_PRICE_MAX//100} | min ROI {cfg.min_roi_today:.0%}, min profit ${cfg.min_profit_today}")
     print(f"Filters: real Buy Box, {PF_MIN_FBA_OFFERS}+ FBA sellers, {PF_MIN_BB_WINNERS_90}+ Buy Box winners, Amazon not holding BB")
     print(f"Timestamp: {datetime.now().strftime('%Y-%m-%d %H:%M')}")
     print("=" * 70)
