@@ -349,6 +349,38 @@ def _check_live_offers(client, candidates: list[dict], ledger) -> None:
             c["reasons"].append(f"private_label:{len(real)} live third-party FBA sellers (<{MIN_LIVE_FBA})")
 
 
+ELIG_CACHE = REPO / "digests" / "eligibility_cache.json"
+ELIG_TTL_DAYS = 7
+
+
+def _eligibility_map(asins: list[str]) -> dict:
+    """SP-API listing restrictions for each ASIN, cached for ELIG_TTL_DAYS."""
+    from app.providers.amazon_sp.eligibility import EligibilityResult
+
+    try:
+        cache = json.loads(ELIG_CACHE.read_text())
+    except Exception:
+        cache = {}
+    now = time.time()
+    out, checked = {}, 0
+    for a in asins:
+        hit = cache.get(a)
+        if hit and now - hit["ts"] < ELIG_TTL_DAYS * 86400:
+            out[a] = EligibilityResult(a, EligibilityStatus(hit["status"]), hit["reasons"], [], True, None)
+            continue
+        r = check_eligibility(a, settings.sp_api_marketplace_id)
+        out[a] = r
+        checked += 1
+        if r.status != EligibilityStatus.ERROR:
+            cache[a] = {"status": r.status.value, "reasons": r.reasons, "ts": now}
+        time.sleep(0.22)  # SP-API restrictions rate limit: 5 req/s
+        if checked % 100 == 0:
+            print(f"  ...{checked} checked")
+    ELIG_CACHE.parent.mkdir(exist_ok=True)
+    ELIG_CACHE.write_text(json.dumps(cache))
+    return out
+
+
 def run_scan(budget: int = 1000) -> list[dict]:
     ledger = BudgetLedger(total_budget=budget)
     rl     = KeepaRateLimiter(plan_rate=settings.keepa_plan_rate)
@@ -378,7 +410,8 @@ def run_scan(budget: int = 1000) -> list[dict]:
             try:
                 fr = _get_with_retry(client.find_products, selection=_pf_selection(group))
                 keepa_left = fr.get("tokensLeft", keepa_left)
-                new = [a for a in (fr.get("asinList") or []) if a not in asin_to_cat][:per_group]
+                take = 50 if settings.sp_api_configured else per_group
+                new = [a for a in (fr.get("asinList") or []) if a not in asin_to_cat][:take]
                 for a in new:
                     asin_to_cat[a] = ""
                 print(f"  {label:<34} {fr.get('totalResults', 0):>5} match | taking {len(new):>2} | {keepa_left} left")
@@ -387,6 +420,19 @@ def run_scan(budget: int = 1000) -> list[dict]:
                 print(f"  {label:<34} ERROR: {exc}")
 
         asins = list(asin_to_cat)
+        eligibility: dict[str, object] = {}
+        if settings.sp_api_configured and asins:
+            print(f"\n[PHASE 1b] Amazon eligibility for your account on {len(asins)} products (no Keepa tokens)")
+            eligibility = _eligibility_map(asins)
+            ok = [a for a in asins if eligibility[a].status == EligibilityStatus.ELIGIBLE]
+            unk = [a for a in asins if eligibility[a].status == EligibilityStatus.ERROR]
+            print(f"  eligible: {len(ok)} | gated: {len(asins) - len(ok) - len(unk)} | check failed: {len(unk)}")
+            if unk:
+                print(f"  first failure: {eligibility[unk[0]].reasons[0][:160]}")
+            asins = ok
+            if not ok:
+                print("  Your account isn't approved for any of these yet. See 'gated' list in the scan file —"
+                      " request approval for the brands you want in Seller Central.")
         print(f"\n[PHASE 2] Verifying {len(asins)} products (Buy Box ownership, price history)")
         for i in range(0, len(asins), 20):
             batch = asins[i:i + 20]
@@ -419,24 +465,9 @@ def run_scan(budget: int = 1000) -> list[dict]:
             _check_live_offers(client, candidates, ledger)
             candidates = [r for r in candidates if r["decision"] in ("CANDIDATE", "BUY")]
 
-    if candidates and settings.sp_api_configured:
-        print(f"\n[PHASE 4] Amazon eligibility check (your account) on {len(candidates)} candidates")
-        for c in candidates:
-            e = check_eligibility(c["asin"], settings.sp_api_marketplace_id)
-            c["eligibility"] = e.status.value
-            c["eligibility_reasons"] = e.reasons
-            if e.status == EligibilityStatus.NOT_ELIGIBLE:
-                c["decision"] = "PASS"
-                c["reasons"].append("gated:" + "; ".join(e.reasons)[:200])
-            time.sleep(0.25)
-        gated = sum(1 for c in candidates if c["decision"] == "PASS")
-        errors = sum(1 for c in candidates if c.get("eligibility") == "ERROR")
-        print(f"  gated for you: {gated} | errors: {errors}")
-        if errors:
-            print(f"  first error: {next(c for c in candidates if c.get('eligibility') == 'ERROR')['eligibility_reasons'][0]}")
-        candidates = [r for r in candidates if r["decision"] in ("CANDIDATE", "BUY")]
-    elif candidates:
-        print("\n[PHASE 4] SP-API not configured — eligibility unverified, check Seller Amp")
+    for c in candidates:
+        e = eligibility.get(c["asin"]) if settings.sp_api_configured else None
+        c["eligibility"] = e.status.value if e else "UNVERIFIED"
 
     candidates.sort(key=lambda r: -r["rank_score"])
 
@@ -473,6 +504,8 @@ def run_scan(budget: int = 1000) -> list[dict]:
         "candidates": candidates, "all_scored": all_results,
         "tokens_used": ledger.confirmed_consumed, "brands_scanned": len(brands),
         "asins_discovered": len(asin_to_cat),
+        "gated": [{"asin": a, "reasons": e.reasons} for a, e in eligibility.items()
+                  if e.status == EligibilityStatus.NOT_ELIGIBLE],
     }, indent=2, default=str), encoding="utf-8")
     print(f"\nSaved: {out.name}")
     return candidates
