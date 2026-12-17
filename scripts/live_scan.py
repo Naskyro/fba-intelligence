@@ -34,6 +34,7 @@ from app.core.scoring.scorer import AsinSnapshot, Scorer, ScoringConfig
 from app.core.scoring.fee_card import LARGE_STANDARD
 from app.providers.seller_amp.links import build_sas_url
 from app.core.sourcing.retail_brands import all_retail_brands, brand_group
+from app.providers.amazon_sp.eligibility import EligibilityStatus, check_eligibility
 
 settings = get_settings()
 cfg    = ScoringConfig(version="live-scan-v3")
@@ -418,6 +419,25 @@ def run_scan(budget: int = 1000) -> list[dict]:
             _check_live_offers(client, candidates, ledger)
             candidates = [r for r in candidates if r["decision"] in ("CANDIDATE", "BUY")]
 
+    if candidates and settings.sp_api_configured:
+        print(f"\n[PHASE 4] Amazon eligibility check (your account) on {len(candidates)} candidates")
+        for c in candidates:
+            e = check_eligibility(c["asin"], settings.sp_api_marketplace_id)
+            c["eligibility"] = e.status.value
+            c["eligibility_reasons"] = e.reasons
+            if e.status == EligibilityStatus.NOT_ELIGIBLE:
+                c["decision"] = "PASS"
+                c["reasons"].append("gated:" + "; ".join(e.reasons)[:200])
+            time.sleep(0.25)
+        gated = sum(1 for c in candidates if c["decision"] == "PASS")
+        errors = sum(1 for c in candidates if c.get("eligibility") == "ERROR")
+        print(f"  gated for you: {gated} | errors: {errors}")
+        if errors:
+            print(f"  first error: {next(c for c in candidates if c.get('eligibility') == 'ERROR')['eligibility_reasons'][0]}")
+        candidates = [r for r in candidates if r["decision"] in ("CANDIDATE", "BUY")]
+    elif candidates:
+        print("\n[PHASE 4] SP-API not configured — eligibility unverified, check Seller Amp")
+
     candidates.sort(key=lambda r: -r["rank_score"])
 
     print(f"\n{'=' * 70}")
@@ -430,7 +450,7 @@ def run_scan(budget: int = 1000) -> list[dict]:
         print(f"\n#{n} score={r['rank_score']}  {r['asin']}  {r['category']}")
         print(f"   {t}")
         print(f"   BB=${float(r['P']):.2f}  max_buy=${float(r['max_cogs']):.2f}  est_sales/mo={float(r['my_30d'] or 0):.0f}")
-        print(f"   live FBA sellers={r.get('live_fba_sellers', '?')}  BB winners(90d)={r['bb_winners_90']}  top seller={r['top_seller_share']}%  Amazon={r['amazon_bb_share']}%  offers trend={trend}")
+        print(f"   eligibility={r.get('eligibility', 'UNVERIFIED')}  live FBA sellers={r.get('live_fba_sellers', '?')}  BB winners(90d)={r['bb_winners_90']}  top seller={r['top_seller_share']}%  Amazon={r['amazon_bb_share']}%  offers trend={trend}")
         if r.get("pl_warning"):
             print(f"   WARNING: {r['pl_warning']}")
         print(f"   SAS: {r['sas_url']}")

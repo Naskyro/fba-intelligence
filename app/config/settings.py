@@ -86,9 +86,6 @@ class Settings(BaseSettings):
             self.sp_api_refresh_token,
             self.sp_api_lwa_app_id,
             self.sp_api_lwa_client_secret,
-            self.sp_api_aws_access_key,
-            self.sp_api_aws_secret_key,
-            self.sp_api_role_arn,
             self.sp_api_seller_id,
         ])
 

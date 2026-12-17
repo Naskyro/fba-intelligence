@@ -162,6 +162,11 @@ for rank, row in enumerate(rows, 1):
             "HIGH":    "HIGH GATING RISK — Very few sellers. You may not be approved to list this. Check Seller Amp first.",
             "UNKNOWN": "Gating status unknown — verify in Seller Amp.",
         }.get(gating, "")
+        elig = row["raw"].get("eligibility")
+        if elig == "ELIGIBLE":
+            gating_color, gating_msg = "#5fe0a0", "ELIGIBLE on your account (confirmed by Amazon SP-API)."
+        elif elig == "ERROR":
+            gating_color, gating_msg = "#f4c76a", "Amazon eligibility check failed — verify in Seller Amp."
         st.markdown(
             f'<div style="background:{gating_color}22;border:1px solid {gating_color}55;border-radius:8px;'
             f'padding:10px 14px;margin-bottom:12px;color:{gating_color};font-weight:600;">'

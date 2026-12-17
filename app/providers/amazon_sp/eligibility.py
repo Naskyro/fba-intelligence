@@ -7,9 +7,7 @@ Required credentials (set in .env):
     SP_API_REFRESH_TOKEN
     SP_API_LWA_APP_ID
     SP_API_LWA_CLIENT_SECRET
-    SP_API_AWS_ACCESS_KEY
-    SP_API_AWS_SECRET_KEY
-    SP_API_ROLE_ARN
+    SP_API_SELLER_ID        (Merchant Token)
     SP_API_MARKETPLACE_ID   (default ATVPDKIKX0DER = US)
 
 Offline mode behaviour:
@@ -72,66 +70,88 @@ def check_eligibility_batch(
     return {asin: check_eligibility(asin, marketplace_id) for asin in asins}
 
 
+SP_API_HOST = "https://sellingpartnerapi-na.amazon.com"
+LWA_TOKEN_URL = "https://api.amazon.com/auth/o2/token"
+_token_cache: dict[str, float | str] = {}
+
+
+def _access_token(settings) -> str:
+    """Exchange the refresh token for an LWA access token (cached ~55 min)."""
+    import time
+    import httpx
+
+    if _token_cache.get("token") and time.time() < float(_token_cache.get("expires", 0)):
+        return str(_token_cache["token"])
+    resp = httpx.post(LWA_TOKEN_URL, data={
+        "grant_type": "refresh_token",
+        "refresh_token": settings.sp_api_refresh_token,
+        "client_id": settings.sp_api_lwa_app_id,
+        "client_secret": settings.sp_api_lwa_client_secret,
+    }, timeout=20)
+    resp.raise_for_status()
+    data = resp.json()
+    _token_cache["token"] = data["access_token"]
+    _token_cache["expires"] = time.time() + int(data.get("expires_in", 3600)) - 300
+    return data["access_token"]
+
+
 def _live_check(asin: str, marketplace_id: str, settings) -> EligibilityResult:
-    """Make a real SP-API getListingsRestrictions call."""
+    """Call SP-API Listings Restrictions (2021-08-01) for one ASIN.
+
+    Uses LWA-only auth — AWS SigV4 signing is no longer required by Amazon.
+    """
+    import time
+    import httpx
+
     try:
-        import boto3
-        from sp_api.api import ListingsRestrictions
-        from sp_api.base import Marketplaces, SellingApiException
-        from sp_api.base.credential_provider import RefreshTokenCredentialProvider
-    except ImportError:
+        token = _access_token(settings)
+        params = {
+            "asin": asin,
+            "sellerId": settings.sp_api_seller_id,
+            "marketplaceIds": marketplace_id,
+            "conditionType": "new_new",
+        }
+        for attempt in range(3):
+            resp = httpx.get(f"{SP_API_HOST}/listings/2021-08-01/restrictions", params=params,
+                             headers={"x-amz-access-token": token}, timeout=20)
+            if resp.status_code != 429:
+                break
+            time.sleep(1.5 * (attempt + 1))
+        resp.raise_for_status()
+        payload = resp.json()
+    except Exception as exc:
+        detail = ""
+        if isinstance(exc, httpx.HTTPStatusError):
+            detail = f" {exc.response.text[:300]}"
         return EligibilityResult(
             asin=asin,
             status=EligibilityStatus.ERROR,
-            reasons=["python-amazon-sp-api package not installed. Run: pip install python-amazon-sp-api"],
+            reasons=[f"SP-API error: {type(exc).__name__}: {exc}{detail}"[:500]],
             condition_types=[],
-            checked_live=False,
+            checked_live=True,
             raw_response=None,
         )
 
-    try:
-        credentials = dict(
-            refresh_token=settings.sp_api_refresh_token,
-            lwa_app_id=settings.sp_api_lwa_app_id,
-            lwa_client_secret=settings.sp_api_lwa_client_secret,
-            aws_access_key=settings.sp_api_aws_access_key,
-            aws_secret_key=settings.sp_api_aws_secret_key,
-            role_arn=settings.sp_api_role_arn,
-        )
-        api = ListingsRestrictions(credentials=credentials, marketplace=Marketplaces.US)
-        resp = api.get_listings_restrictions(asin=asin, sellerId=settings.sp_api_seller_id,
-                                             conditionType="new_new")
-        restrictions = resp.payload.get("restrictions", [])
-        if not restrictions:
-            return EligibilityResult(
-                asin=asin,
-                status=EligibilityStatus.ELIGIBLE,
-                reasons=[],
-                condition_types=["new"],
-                checked_live=True,
-                raw_response=resp.payload if settings.store_raw_payloads else None,
-            )
-        reasons = []
-        for r in restrictions:
-            for msg in r.get("reasons", []):
-                reasons.append(msg.get("message", str(msg)))
-        return EligibilityResult(
-            asin=asin,
-            status=EligibilityStatus.NOT_ELIGIBLE,
-            reasons=reasons,
-            condition_types=[r.get("conditionType", "") for r in restrictions],
-            checked_live=True,
-            raw_response=resp.payload if settings.store_raw_payloads else None,
-        )
-    except Exception as exc:
-        return EligibilityResult(
-            asin=asin,
-            status=EligibilityStatus.ERROR,
-            reasons=[f"SP-API error: {exc}"],
-            condition_types=[],
-            checked_live=True,
-            raw_response=None,
-        )
+    restrictions = payload.get("restrictions") or []
+    raw = payload if settings.store_raw_payloads else None
+    if not restrictions:
+        return EligibilityResult(asin=asin, status=EligibilityStatus.ELIGIBLE, reasons=[],
+                                 condition_types=["new"], checked_live=True, raw_response=raw)
+
+    reasons = []
+    for r in restrictions:
+        for reason in r.get("reasons") or []:
+            msg = reason.get("message") or reason.get("reasonCode") or "Restricted"
+            links = [l.get("resource") for l in reason.get("links") or [] if l.get("resource")]
+            reasons.append(f"{msg} | Request approval: {links[0]}" if links else msg)
+    return EligibilityResult(
+        asin=asin,
+        status=EligibilityStatus.NOT_ELIGIBLE,
+        reasons=reasons or ["Restricted"],
+        condition_types=[r.get("conditionType", "") for r in restrictions],
+        checked_live=True,
+        raw_response=raw,
+    )
 
 
 def _get_settings():
