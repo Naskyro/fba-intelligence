@@ -35,6 +35,7 @@ from app.core.scoring.fee_card import LARGE_STANDARD
 from app.providers.seller_amp.links import build_sas_url
 from app.core.sourcing.retail_brands import all_retail_brands, brand_group
 from app.providers.amazon_sp.eligibility import EligibilityStatus, check_eligibility
+from app.providers.amazon_sp.market import fee_estimates, live_offers
 
 settings = get_settings()
 cfg    = ScoringConfig(version="live-scan-v3")
@@ -353,6 +354,57 @@ ELIG_CACHE = REPO / "digests" / "eligibility_cache.json"
 ELIG_TTL_DAYS = 7
 
 
+STORAGE_EST = Decimal("0.20")  # ~2 months standard-size storage per unit
+
+
+def _apply_live_amazon(candidates: list[dict]) -> None:
+    """Confirm each candidate against Amazon's live Buy Box and exact FBA fees."""
+    cfg_ = scorer.cfg
+    asins = [c["asin"] for c in candidates]
+    offers = live_offers(settings, asins)
+    for c in candidates:
+        o = offers.get(c["asin"]) or {"error": "no response"}
+        if o.get("error"):
+            c["live_check"] = "error: " + o["error"]
+            continue
+        c.update({"live_bb": o["bb_price"], "live_fba_offers": o["fba_offers"],
+                  "live_bb_winner_is_fba": o["bb_winner_is_fba"], "live_check": "ok"})
+        if not o["bb_price"]:
+            c["decision"] = "PASS"; c["reasons"].append("no_live_buy_box:Amazon shows no Buy Box right now")
+        elif o["bb_winner_is_amazon"]:
+            c["decision"] = "PASS"; c["reasons"].append("amazon_holds_buy_box_now")
+        elif o["fba_offers"] < MIN_LIVE_FBA:
+            c["decision"] = "PASS"; c["reasons"].append(f"private_label:{o['fba_offers']} live FBA offers on Amazon (<{MIN_LIVE_FBA})")
+
+    live = [c for c in candidates if c["decision"] in ("CANDIDATE", "BUY") and c.get("live_bb")]
+    fees = fee_estimates(settings, {c["asin"]: c["live_bb"] for c in live})
+    for c in live:
+        f = fees.get(c["asin"]) or {"error": "no response"}
+        if f.get("error") or not f.get("total"):
+            c["fee_source"] = "estimate (Amazon fee call failed)"
+            continue
+        P = Decimal(str(c["live_bb"]))
+        P_s = (P * cfg_.stress_pct).quantize(CENT)
+        extra = cfg_.placement_est + STORAGE_EST
+        all_in = f["total"] + extra + cfg_.returns_reserve_pct * P
+        ref_rate = f["referral"] / P if P else Decimal("0")
+        all_in_s = f["fba"] + f["closing"] + ref_rate * P_s + extra + cfg_.returns_reserve_pct * P_s
+        payout_P = P - all_in - cfg_.pf
+        payout_s = P_s - all_in_s - cfg_.pf
+        mc = scorer._max_cogs(payout_P, payout_s)
+        c.update({"P": P, "P_stress": P_s, "max_cogs": mc, "amazon_fees": f["total"],
+                  "amazon_referral": f["referral"], "amazon_fba_fee": f["fba"],
+                  "all_in_fees": all_in.quantize(CENT), "prep_freight": cfg_.pf,
+                  "fee_source": "amazon", "sas_url": build_sas_url(c["asin"], sell_price=P)})
+        if mc <= 0:
+            c["decision"] = "PASS"; c["reasons"].append(f"unprofitable_at_amazon_fees:max_buy ${mc}")
+            continue
+        headroom = float(mc / P)
+        velocity = float(c.get("my_30d") or 0)
+        c["rank_score"] = round(headroom * 100 * min(velocity / 30, 2.0)
+                                * (1 + 0.1 * min(c.get("bb_winners_90") or 0, 5)), 1)
+
+
 def _eligibility_map(asins: list[str]) -> dict:
     """SP-API listing restrictions for each ASIN, cached for ELIG_TTL_DAYS."""
     from app.providers.amazon_sp.eligibility import EligibilityResult
@@ -469,6 +521,15 @@ def run_scan(budget: int = 1000) -> list[dict]:
         e = eligibility.get(c["asin"]) if settings.sp_api_configured else None
         c["eligibility"] = e.status.value if e else "UNVERIFIED"
 
+    if candidates and settings.sp_api_configured:
+        print(f"\n[PHASE 4] Live Buy Box + exact FBA fees from Amazon on {len(candidates)} candidates")
+        _apply_live_amazon(candidates)
+        errs = [c for c in candidates if str(c.get("live_check", "")).startswith("error")]
+        if errs:
+            print(f"  live check failed on {len(errs)}: {errs[0]['live_check'][:160]}")
+        candidates = [r for r in candidates if r["decision"] in ("CANDIDATE", "BUY")]
+        print(f"  {len(candidates)} still pass with Amazon's live data")
+
     candidates.sort(key=lambda r: -r["rank_score"])
 
     print(f"\n{'=' * 70}")
@@ -480,7 +541,7 @@ def run_scan(budget: int = 1000) -> list[dict]:
         trend = f"{r['seller_trend_pct']:+d}%" if r["seller_trend_pct"] is not None else "n/a"
         print(f"\n#{n} score={r['rank_score']}  {r['asin']}  {r['category']}")
         print(f"   {t}")
-        print(f"   BB=${float(r['P']):.2f}  max_buy=${float(r['max_cogs']):.2f}  est_sales/mo={float(r['my_30d'] or 0):.0f}")
+        print(f"   fees={r.get('fee_source', 'estimate')}  BB=${float(r['P']):.2f}  max_buy=${float(r['max_cogs']):.2f}  est_sales/mo={float(r['my_30d'] or 0):.0f}")
         print(f"   eligibility={r.get('eligibility', 'UNVERIFIED')}  live FBA sellers={r.get('live_fba_sellers', '?')}  BB winners(90d)={r['bb_winners_90']}  top seller={r['top_seller_share']}%  Amazon={r['amazon_bb_share']}%  offers trend={trend}")
         if r.get("pl_warning"):
             print(f"   WARNING: {r['pl_warning']}")

@@ -97,8 +97,11 @@ for r in candidates:
     P      = Decimal(str(P_raw)).quantize(CENT)
     mc     = Decimal(str(mc_raw)).quantize(CENT)
     weight = float(r.get("weight_oz") or 16)
-    fees   = _fees(P, weight)
-    payout = (P - fees).quantize(CENT)
+    if r.get("all_in_fees") is not None:
+        fees = Decimal(str(r["all_in_fees"])).quantize(CENT)   # Amazon's exact fee quote + placement/storage/returns
+    else:
+        fees = _fees(P, weight)
+    payout = (P - fees - Decimal(str(r.get("prep_freight") or "2.10"))).quantize(CENT)
 
     # Target buy price = 85% of max_cogs (leaves a margin buffer)
     target_buy = (mc * Decimal("0.85")).quantize(CENT)

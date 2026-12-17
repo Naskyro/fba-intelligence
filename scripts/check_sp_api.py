@@ -26,3 +26,15 @@ for a in asins:
     print(f"{a}  {r.status.value}")
     for reason in r.reasons:
         print(f"    {reason}")
+
+print("\nLive Buy Box (Pricing API):")
+from app.providers.amazon_sp.market import fee_estimates, live_offers
+offers = live_offers(s, asins)
+for a in asins:
+    print(f"{a}  {offers.get(a)}")
+
+prices = {a: o["bb_price"] for a, o in offers.items() if not o.get("error") and o.get("bb_price")}
+if prices:
+    print("\nExact FBA fees (Fees API):")
+    for a, f in fee_estimates(s, prices).items():
+        print(f"{a}  at ${prices[a]}: {f}")
