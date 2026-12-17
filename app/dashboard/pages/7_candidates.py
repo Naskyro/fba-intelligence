@@ -149,6 +149,22 @@ for rank, row in enumerate(rows, 1):
     header = f"{icon} #{rank} — {row['title']}  {decision_badge}"
     with st.expander(header, expanded=(rank <= 3)):
 
+        # Gating risk badge — show prominently before anything else
+        gating = row.get("gating_risk", "UNKNOWN")
+        gating_color = {"LOW": "#5fe0a0", "MEDIUM": "#f4c76a", "HIGH": "#f47c7c", "UNKNOWN": "#9ba3b2"}.get(gating, "#9ba3b2")
+        gating_msg = {
+            "LOW":     "LOW GATING RISK — 3+ FBA sellers means the listing is open. Verify in Seller Amp.",
+            "MEDIUM":  "MEDIUM GATING RISK — Only 2 FBA sellers. Check eligibility in Seller Amp before sourcing.",
+            "HIGH":    "HIGH GATING RISK — Very few sellers. You may not be approved to list this. Check Seller Amp first.",
+            "UNKNOWN": "Gating status unknown — verify in Seller Amp.",
+        }.get(gating, "")
+        st.markdown(
+            f'<div style="background:{gating_color}22;border:1px solid {gating_color}55;border-radius:8px;'
+            f'padding:10px 14px;margin-bottom:12px;color:{gating_color};font-weight:600;">'
+            f'Eligibility: {gating_msg}</div>',
+            unsafe_allow_html=True,
+        )
+
         # Action box — the most important info first
         st.markdown(f"""
 | | |

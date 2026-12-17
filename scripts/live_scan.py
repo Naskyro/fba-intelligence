@@ -68,6 +68,36 @@ PF_PRICE_MAX = 5000   # $50 in cents
 PF_BSR_MIN   = 500
 PF_BSR_MAX   = 300_000
 
+# ── Known gated / restricted brands — skip these entirely ──────────────────
+# These brands actively restrict new/ungated sellers. Sourcing them is wasted
+# effort until you have approval. Add more as you discover them.
+GATED_BRANDS: set[str] = {
+    # Water bottles / drinkware
+    "stanley", "yeti", "hydro flask", "hydroflask", "nalgene", "owala",
+    "contigo", "klean kanteen", "swell", "s'well", "brumate", "corkcicle",
+    # Apparel / footwear
+    "nike", "adidas", "under armour", "new balance", "reebok", "puma",
+    "jordan", "converse", "vans", "timberland", "ugg", "columbia",
+    "patagonia", "north face", "the north face", "carhartt",
+    # Electronics / tech
+    "apple", "samsung", "sony", "bose", "beats", "jbl", "lg", "dyson",
+    "fitbit", "garmin", "gopro", "nintendo", "xbox", "playstation",
+    # Toys / collectibles
+    "lego", "hasbro", "mattel", "barbie", "hot wheels", "funko",
+    # Beauty / personal care
+    "revlon", "olay", "neutrogena", "cerave", "l'oreal", "loreal",
+    "maybelline", "clinique", "mac", "urban decay",
+    # Luggage
+    "samsonite", "tumi", "away", "briggs and riley",
+    # Other commonly gated
+    "kitchenaid", "vitamix", "instant pot", "cuisinart", "ninja",
+    "dewalt", "milwaukee", "makita", "ridgid",
+}
+
+# Minimum FBA sellers required — 1 seller = listing is likely restricted/gated
+# 3+ sellers = market is demonstrably open to third-party FBA
+MIN_OPEN_FBA_SELLERS = 3
+
 
 def _safe_price(val) -> Decimal | None:
     if val is None or not isinstance(val, (int, float)) or val <= 0:
@@ -115,6 +145,25 @@ def _extract_prices(stats: dict) -> dict:
     }
 
 
+def _is_gated_brand(brand: str) -> bool:
+    """Return True if brand is known to be gated/restricted."""
+    return brand.lower().strip() in GATED_BRANDS
+
+
+def _gating_risk(brand: str, fba_count: int) -> str:
+    """Estimate gating risk based on brand and seller count.
+
+    HIGH   = known gated brand or only 1 FBA seller (restricted listing)
+    MEDIUM = 2 FBA sellers (possible restriction)
+    LOW    = 3+ FBA sellers (open market, multiple sellers prove access)
+    """
+    if _is_gated_brand(brand):
+        return "HIGH"
+    if fba_count < MIN_OPEN_FBA_SELLERS:
+        return "MEDIUM" if fba_count == 2 else "HIGH"
+    return "LOW"
+
+
 def _score_product(prod: dict, cat_slug: str) -> dict | None:
     try:
         asin = (prod.get("asin") or "").strip()
@@ -129,6 +178,12 @@ def _score_product(prod: dict, cat_slug: str) -> dict | None:
         if bb is None or bb < Decimal("18") or bb > Decimal("55"):
             return None
 
+        brand = (prod.get("brand") or "").strip()
+
+        # Hard reject known gated brands — no point surfacing them
+        if _is_gated_brand(brand):
+            return None
+
         amazon_on    = prices["amazon_on_listing"]
         amazon_share = Decimal("0.95") if amazon_on else Decimal("0.05")
 
@@ -140,6 +195,10 @@ def _score_product(prod: dict, cat_slug: str) -> dict | None:
 
         count_new       = prices["count_new"]
         competitive_fba = max(count_new - 1, 0)
+
+        # Require minimum open FBA sellers — 1 seller = listing likely restricted
+        if count_new < MIN_OPEN_FBA_SELLERS:
+            return None
 
         snap = AsinSnapshot(
             asin=asin,
@@ -164,10 +223,12 @@ def _score_product(prod: dict, cat_slug: str) -> dict | None:
         sas_url = build_sas_url(asin, sell_price=bb)
         title   = (prod.get("title") or "")[:70]
 
+        gating = _gating_risk(brand, count_new)
+
         return {
             "asin":           asin,
             "title":          title,
-            "brand":          prod.get("brand") or "",
+            "brand":          brand,
             "category":       cat_slug,
             "decision":       result.decision,
             "reasons":        result.reasons,
@@ -184,6 +245,7 @@ def _score_product(prod: dict, cat_slug: str) -> dict | None:
             "rating_tenths":  prices["rating_tenths"],
             "weight_oz":      round(weight_oz, 1),
             "sas_url":        sas_url,
+            "gating_risk":    gating,
         }
     except Exception:
         return None
