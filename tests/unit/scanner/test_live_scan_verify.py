@@ -72,3 +72,11 @@ def test_brand_learning(tmp_path, monkeypatch):
     stats = ls._record_brand_stats(cat, el)
     assert ls._gated_brands_learned(stats) == {"GatedCo"}
     assert stats["GatedCo"]["approval_url"] == "https://u"
+
+
+def test_seller_bundles_rejected():
+    assert ls._is_multipack("10 Panasonic CR123A 3V CR 123A Industrial Lithium Batteries")
+    assert ls._is_multipack("3 - Lucas Extreme Duty Gun Oil 1oz Needle")
+    assert ls._is_multipack("Lucas Extreme Duty 4oz Bore Solvent, Gun Oil, CLP & 1oz Needle Oiler, Grease Tube")
+    assert ls._is_multipack("Duracell AA Batteries, 24 Count")
+    assert not ls._is_multipack("WD-40 Multi-Use Product Spray, 12 oz")

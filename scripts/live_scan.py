@@ -360,12 +360,20 @@ _PACK_RE = re.compile(r"(pack of [0-9]+|[0-9]+[- ]?(pack|pk)[^a-z]|[^a-z]bundle|
                       r"combo|set of [0-9]+|[0-9]+ ?(piece|pc)s? set|value pack|multipack|multi-pack)", re.I)
 
 
+_LEAD_COUNT_RE = re.compile(r"^\s*\(?[0-9]{1,3}\)?\s*(-|x|pcs?|pk|pack|count|ct)?\s+[A-Za-z]", re.I)  # "10 Panasonic", "3 - Lucas"
+_COUNT_RE = re.compile(r"[^a-z0-9][0-9]{1,3}\s*(count|ct|pcs|pieces)[^a-z]", re.I)
+_SIZE_RE = re.compile(r"[0-9.]+\s*(oz|fl oz|ml|lb|lbs|g)[^a-z]", re.I)
+
+
 def _is_multipack(title: str, items=None, pkg=None) -> bool:
     """Stores sell single units; Amazon-built multi-packs and kits can't be sourced off the shelf."""
     for v in (items, pkg):
         if isinstance(v, int) and v > 1:
             return True
-    return bool(_PACK_RE.search(f" {title} "))
+    t = f" {title} "
+    if _PACK_RE.search(t) or _LEAD_COUNT_RE.search(title) or _COUNT_RE.search(t):
+        return True
+    return len(_SIZE_RE.findall(t)) >= 2   # "4oz Solvent ... & 1oz Oiler" = several products in one listing
 
 
 def _load_brand_stats() -> dict:
@@ -377,7 +385,9 @@ def _load_brand_stats() -> dict:
 
 def _gated_brands_learned(stats: dict) -> set[str]:
     """Brands where every checked product was gated for this account (3+ samples)."""
-    return {b for b, v in stats.items() if v.get("gated", 0) >= 3 and v.get("eligible", 0) == 0}
+    cutoff = time.time() - ELIG_TTL_DAYS * 86400
+    return {b for b, v in stats.items()
+            if v.get("gated", 0) >= 3 and v.get("eligible", 0) == 0 and v.get("ts", 0) > cutoff}
 
 
 def _record_brand_stats(catalog: dict, eligibility: dict) -> dict:
@@ -387,6 +397,9 @@ def _record_brand_stats(catalog: dict, eligibility: dict) -> dict:
         if not brand:
             continue
         v = stats.setdefault(brand, {"eligible": 0, "gated": 0, "approval_url": ""})
+        if v.get("ts", 0) < time.time() - ELIG_TTL_DAYS * 86400:
+            v["eligible"], v["gated"] = 0, 0          # stale — recount from this scan
+        v["ts"] = time.time()
         if e.status == EligibilityStatus.ELIGIBLE:
             v["eligible"] += 1
         elif e.status == EligibilityStatus.NOT_ELIGIBLE:
