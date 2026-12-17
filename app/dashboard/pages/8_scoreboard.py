@@ -1,6 +1,10 @@
 """Paper Trading — Scoreboard & Portfolio P&L dashboard page."""
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
 import json
 from datetime import date
 from pathlib import Path
