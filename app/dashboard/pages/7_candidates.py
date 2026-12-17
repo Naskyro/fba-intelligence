@@ -19,7 +19,8 @@ from app.providers.seller_amp.links import build_sas_url
 REPO    = Path(__file__).resolve().parents[3]
 DIGESTS = REPO / "digests"
 CENT    = Decimal("0.01")
-SALES_TAX = 0.08   # add tax to cost of goods; never also as a Seller Amp fee
+from app.config.settings import get_settings as _gs
+SALES_TAX = _gs().sales_tax_rate   # add tax to cost of goods; never also as a Seller Amp fee
 
 # ── Where to look by category ───────────────────────────────────────────────
 _SOURCE_HINTS = {
@@ -138,6 +139,20 @@ for r in candidates:
     })
 
 rows.sort(key=lambda x: -x["rank_score"])
+
+# ── Buy plan for the inventory budget ───────────────────────────────────────
+_files = sorted(DIGESTS.glob("scan_*.json"), reverse=True)
+_plan = (json.loads(_files[0].read_text(encoding="utf-8")).get("buy_plan") if _files else None) or {}
+if _plan.get("lines"):
+    st.markdown(f"### Buy plan — ${float(_plan['budget']):.0f} inventory budget")
+    st.dataframe([{
+        "Qty": ln["qty"], "ASIN": ln["asin"], "Product": ln["title"],
+        "Max per unit (incl. tax)": f"${float(ln['max_unit_cost']):.2f}",
+        "Max spend": f"${float(ln['spend']):.2f}", "Est. profit": f"${float(ln['est_profit']):.2f}" if ln.get("est_profit") is not None else "n/a",
+    } for ln in _plan["lines"]], use_container_width=True, hide_index=True)
+    st.caption(f"Allocated ${float(_plan['allocated']):.2f} · unspent ${float(_plan['remaining']):.2f}. "
+               "Quantities are capped at ~1 month of your expected sales and 35% of budget per product. "
+               "Buying below the max price lowers spend and raises profit.")
 
 # ── Summary bar ─────────────────────────────────────────────────────────────
 col1, col2, col3, col4 = st.columns(4)

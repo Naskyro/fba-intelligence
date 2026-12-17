@@ -69,8 +69,8 @@ CATEGORIES: dict[str, int] = {
 }
 
 # ── Price band for discovery (Product Finder fallback) ─────────────────────
-PF_PRICE_MIN = 2000   # $20 in cents
-PF_PRICE_MAX = 5000   # $50 in cents
+PF_PRICE_MIN = int(settings.price_min * 100)   # Buy Box band in cents (PRICE_MIN / PRICE_MAX)
+PF_PRICE_MAX = int(settings.price_max * 100)
 PF_BSR_MIN   = 500
 PF_BSR_MAX   = 300_000
 
@@ -215,6 +215,8 @@ def _verify_product(prod: dict, cat_slug: str) -> dict | None:
     bb = _cents(st.get("buyBoxPrice")) or _cents(_at(cur, I_BUY_BOX))
     if bb is None:
         return None                                   # no Buy Box = unusable
+    if not (PF_PRICE_MIN <= bb * 100 <= PF_PRICE_MAX):
+        return None                                   # drifted outside the sell-price band
     bb_avg_90 = _cents(_at(avg90, I_BUY_BOX)) or bb
     bb_avg_30 = _cents(_at(avg30, I_BUY_BOX)) or bb_avg_90
     true_low  = _cents(_at(mins, I_BUY_BOX)) or bb
@@ -459,6 +461,8 @@ def _apply_live_amazon(candidates: list[dict]) -> None:
                   "live_bb_winner_is_fba": o["bb_winner_is_fba"], "live_check": "ok"})
         if not o["bb_price"]:
             c["decision"] = "PASS"; c["reasons"].append("no_live_buy_box:Amazon shows no Buy Box right now")
+        elif not (PF_PRICE_MIN <= Decimal(str(o["bb_price"])) * 100 <= PF_PRICE_MAX):
+            c["decision"] = "PASS"; c["reasons"].append(f"price_out_of_band:live Buy Box ${o['bb_price']}")
         elif o["bb_winner_is_amazon"]:
             c["decision"] = "PASS"; c["reasons"].append("amazon_holds_buy_box_now")
         elif o["fba_offers"] < MIN_LIVE_FBA:
@@ -494,6 +498,38 @@ def _apply_live_amazon(candidates: list[dict]) -> None:
 
 
 STOREFRONT_CACHE = REPO / "digests" / "storefront_cache.json"
+
+
+def _buy_plan(candidates: list[dict]) -> dict:
+    """Spread the inventory budget across the best candidates.
+
+    Unit cost = max shelf price incl. sales tax (what you'd actually pay at most).
+    Per product: at most MAX_SKU_SHARE of the budget and at most ~1 month of your
+    expected sales (first buys are tests). Greedy by rank until the cash runs out.
+    """
+    budget = Decimal(str(settings.inventory_budget))
+    cap = budget * Decimal(str(settings.max_sku_share))
+    left, lines = budget, []
+    for c in candidates:
+        unit = Decimal(str(c.get("max_cogs") or 0))   # landed ceiling incl. tax
+        if unit <= 0:
+            continue
+        month = int(Decimal(str(c.get("my_30d") or 0)))
+        qty = min(int(cap // unit), max(month, 1), int(left // unit))
+        if qty < 2:                                   # not worth a shipment line
+            continue
+        spend = (unit * qty).quantize(CENT)
+        fees = c.get("all_in_fees")
+        profit_unit = (Decimal(str(c["P"])) - Decimal(str(fees)) - Decimal(str(c.get("prep_freight") or "2.10")) - unit
+                       if fees is not None else None)
+        c.update({"plan_qty": qty, "plan_spend": spend})
+        lines.append({"asin": c["asin"], "title": c["title"][:60], "qty": qty, "max_unit_cost": unit,
+                      "spend": spend,
+                      "est_profit": (profit_unit * qty).quantize(CENT) if profit_unit is not None else None})
+        left -= spend
+        if left < 10:
+            break
+    return {"budget": budget, "allocated": budget - left, "remaining": left, "lines": lines}
 
 
 def _brand_foundation(client, ledger, max_listings: int = 6, max_storefronts: int = 8,
@@ -772,6 +808,7 @@ def run_scan(budget: int = 1000) -> list[dict]:
         print(f"  {len(candidates)} still pass with Amazon's live data")
 
     candidates.sort(key=lambda r: -r["rank_score"])
+    plan = _buy_plan(candidates)
 
     print(f"\n{'=' * 70}")
     print(f"SCAN COMPLETE: {len(candidates)} candidates / {len(all_results)} verified / {len(asin_to_cat)} discovered")
@@ -800,6 +837,16 @@ def run_scan(budget: int = 1000) -> list[dict]:
         for k, v in sorted(counts.items(), key=lambda x: -x[1])[:10]:
             print(f"  {k}: {v}")
 
+    if plan["lines"]:
+        print(f"\n--- Buy plan: ${plan['budget']:.0f} budget, max {settings.max_sku_share:.0%} per product ---")
+        for ln in plan["lines"]:
+            print(f"  {ln['qty']:>3} x {ln['asin']}  up to ${ln['max_unit_cost']:.2f}/unit = ${ln['spend']:.2f}"
+                  f"  (est. profit {'$' + format(ln['est_profit'], '.2f') if ln['est_profit'] is not None else 'n/a'})"
+                  f"  {ln['title'][:40]}")
+        print(f"  allocated ${plan['allocated']:.2f} | unspent ${plan['remaining']:.2f}")
+        if len(plan["lines"]) < 3:
+            print("  NOTE: fewer than 3 products — spreading $ across more SKUs lowers risk; consider waiting for more candidates.")
+
     stats = _load_brand_stats()
     top_gated = sorted(((b, v) for b, v in stats.items() if v.get("gated") and not v.get("eligible")),
                        key=lambda kv: -kv[1]["gated"])[:15]
@@ -814,6 +861,7 @@ def run_scan(budget: int = 1000) -> list[dict]:
         "candidates": candidates, "all_scored": all_results,
         "tokens_used": ledger.confirmed_consumed, "brands_scanned": len(brands),
         "asins_discovered": len(asin_to_cat),
+        "buy_plan": plan,
         "brands_to_request": [{"brand": b, **v} for b, v in top_gated],
         "gated": [{"asin": a, "reasons": e.reasons} for a, e in eligibility.items()
                   if e.status == EligibilityStatus.NOT_ELIGIBLE],

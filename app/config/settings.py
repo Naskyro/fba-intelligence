@@ -45,6 +45,13 @@ class Settings(BaseSettings):
     sp_api_seller_id: str = ""
     sp_api_marketplace_id: str = "ATVPDKIKX0DER"  # US default
 
+    # Cash available for inventory and how the buy plan spreads it
+    inventory_budget: float = 700.0
+    max_sku_share: float = 0.35        # no single product gets more than 35% of the budget
+    sales_tax_rate: float = 0.08       # counted in cost of goods
+    price_min: float = 20.0            # Amazon Buy Box sell-price band
+    price_max: float = 50.0
+
     # Retail arbitrage
     ra_min_roi_pct: float = 30.0
     ra_min_contribution: float = 2.00

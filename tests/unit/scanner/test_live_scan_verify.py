@@ -80,3 +80,20 @@ def test_seller_bundles_rejected():
     assert ls._is_multipack("Lucas Extreme Duty 4oz Bore Solvent, Gun Oil, CLP & 1oz Needle Oiler, Grease Tube")
     assert ls._is_multipack("Duracell AA Batteries, 24 Count")
     assert not ls._is_multipack("WD-40 Multi-Use Product Spray, 12 oz")
+
+
+def test_price_band_enforced():
+    assert ls._verify_product(_prod(bb=5500), "automotive") is None   # $55 > $50
+    assert ls._verify_product(_prod(bb=1800), "automotive") is None   # $18 < $20
+    assert ls._verify_product(_prod(bb=3000), "automotive") is not None
+
+
+def test_buy_plan_respects_budget_and_caps():
+    from decimal import Decimal as D
+    cands = [{"asin": f"A{i}", "title": "t", "max_cogs": D("12.00"), "my_30d": 40, "P": D("30"),
+              "all_in_fees": D("10"), "prep_freight": D("2.10")} for i in range(5)]
+    plan = ls._buy_plan(cands)
+    assert plan["allocated"] <= D("700")
+    assert all(ln["spend"] <= D("700") * D("0.35") for ln in plan["lines"])
+    assert all(ln["qty"] <= 40 for ln in plan["lines"])
+    assert plan["lines"][0]["est_profit"] == (D("30") - D("10") - D("2.10") - D("12.00")) * plan["lines"][0]["qty"]
