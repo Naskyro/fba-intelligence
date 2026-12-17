@@ -287,7 +287,7 @@ def _get_with_retry(fn, *args, retries=3, **kwargs):
                 raise
 
 
-def run_scan(budget: int = 500) -> list[dict]:
+def run_scan(budget: int = 1000) -> list[dict]:
     ledger = BudgetLedger(total_budget=budget)
     rl     = KeepaRateLimiter(plan_rate=settings.keepa_plan_rate)
 
@@ -296,9 +296,9 @@ def run_scan(budget: int = 500) -> list[dict]:
     all_results: list[dict]     = []
     candidates:  list[dict]     = []
 
-    # Reserve ~220 tokens for discovery (19 cats × 1 token + up to 19 PF × 10 tokens)
-    # Remainder goes to scoring
-    discovery_reserve = min(220, int(budget * 0.40))
+    # Discovery cost: 19 cats × 1 token (BS) + up to 19 × 10 tokens (PF) = ~209 max
+    # Hard-cap discovery at 220 tokens so the bulk goes to scoring every product we find
+    discovery_reserve = 220
     scoring_budget    = budget - discovery_reserve
 
     print(f"\nFBA Intelligence — Wide Scan ($20-$50, all {len(CATEGORIES)} categories)")

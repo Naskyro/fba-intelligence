@@ -125,11 +125,13 @@ def main():
 
     all_scored = []
 
-    # Step 1: Wide product scan across 20 categories
+    # Step 1: Wide product scan across all categories — use full configured budget
     try:
-        log.info("Step 1: Running live scan (500 tokens, 20 categories, $20-$50)")
+        from app.config.settings import get_settings as _gs
+        _budget = _gs().keepa_token_budget or 1000
+        log.info(f"Step 1: Running live scan ({_budget} tokens, all categories, $20-$50)")
         from scripts.live_scan import run_scan
-        result = run_scan(budget=500)
+        result = run_scan(budget=_budget)
         # run_scan may return candidates only or full scored list
         if isinstance(result, dict):
             all_scored = result.get("all_scored") or result.get("candidates") or []
