@@ -9,12 +9,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Cache-bust: increment this to force full pip reinstall with updated deps
-ARG CACHEBUST=3
+ARG CACHEBUST=4
+ENV PYTHONPATH=/workspace
+
 COPY pyproject.toml ./
 RUN pip install --no-cache-dir -e ".[dev]"
 
 # ── Application image ──────────────────────────────────────────────────────────
 FROM base AS app
+ENV PYTHONPATH=/workspace
 COPY . .
 
 # Ensure digests dir exists
