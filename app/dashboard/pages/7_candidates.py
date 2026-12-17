@@ -214,6 +214,8 @@ for rank, row in enumerate(rows, 1):
             f'<b>Max shelf price ${shelf:.2f}</b> before ~{SALES_TAX:.0%} sales tax (tax counts as cost){tip}</div>',
             unsafe_allow_html=True,
         )
+        for w in raw.get("warnings") or []:
+            st.warning(w)
         if raw.get("pl_warning"):
             st.warning(raw["pl_warning"])
 

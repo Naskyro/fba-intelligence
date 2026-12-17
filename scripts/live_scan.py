@@ -33,6 +33,7 @@ from app.providers.keepa.rate_limiter import KeepaRateLimiter
 from app.core.scoring.scorer import AsinSnapshot, Scorer, ScoringConfig
 from app.core.scoring.fee_card import LARGE_STANDARD
 from app.providers.seller_amp.links import build_sas_url
+from app.core.sourcing.ip_risk import is_ip_risk_brand, offer_count_cliff
 from app.core.sourcing.retail_brands import STORE_BRANDS, all_retail_brands, brand_group
 from app.providers.amazon_sp.eligibility import EligibilityStatus, check_eligibility
 from app.providers.amazon_sp.market import fee_estimates, live_offers
@@ -43,7 +44,7 @@ settings = get_settings()
 STARTER = settings.scan_mode.lower() == "starter"
 # Starter mode: thinner but still positive margins to build sales history (account approvals
 # unlock with sales). Eligibility, live Buy Box, 3+ live FBA sellers, PL and stability checks are unchanged.
-cfg    = (ScoringConfig(version="live-scan-starter", min_profit_today=Decimal("2.50"), min_roi_today=Decimal("0.15"),
+cfg    = (ScoringConfig(version="live-scan-starter", min_profit_today=Decimal("3.00"), min_roi_today=Decimal("0.15"),
                         min_profit_stressed=Decimal("1.50"), min_roi_stressed=Decimal("0.10"),
                         min_price=Decimal("12.00"), min_monthly_sold=30)
           if STARTER else ScoringConfig(version="live-scan-v3"))
@@ -201,6 +202,39 @@ def _slug_for(prod: dict) -> str:
     return "home_and_kitchen"
 
 
+_DATED_RE = re.compile(r"(vitamin|supplement|gumm|protein|snack|candy|chocolate|coffee|tea[^a-z]|food|sauce|"
+                       r"seasoning|sunscreen|lotion|shampoo|medicine|tablet|capsule|formula|wipes|cream|serum)", re.I)
+_MELT_RE = re.compile(r"(chocolate|gummy|gummies|candle|wax|lip balm|crayon)", re.I)
+
+
+def _product_flags(prod: dict) -> list[str]:
+    """Hard blockers for FBA: hazmat, heat-sensitive (meltable), oversize."""
+    flags = []
+    if prod.get("hazardousMaterials"):
+        flags.append("hazmat:needs dangerous-goods review")
+    if prod.get("isHeatSensitive"):
+        flags.append("meltable:heat-sensitive, FBA restricted in warm months")
+    dims = sorted(d for d in (prod.get("packageLength"), prod.get("packageWidth"), prod.get("packageHeight"))
+                  if isinstance(d, int) and d > 0)
+    weight = prod.get("packageWeight") or 0
+    if (len(dims) == 3 and (dims[2] > 457 or dims[1] > 356 or dims[0] > 203)) or weight > 9072:
+        flags.append("oversize:outside standard size (18x14x8 in / 20 lb), higher fees")
+    return flags
+
+
+def _product_warnings(prod: dict) -> list[str]:
+    """Soft warnings shown to the user — check before buying."""
+    title = prod.get("title") or ""
+    w = []
+    if _DATED_RE.search(f" {title} "):
+        w.append("Dated product: Amazon needs 90+ days of shelf life at check-in — check the expiry date.")
+    if _MELT_RE.search(title) and not prod.get("isHeatSensitive"):
+        w.append("May be meltable — FBA blocks meltables roughly Apr–Oct.")
+    if any(k in title.lower() for k in ("aerosol", "spray", "lithium", "battery", "flammable")):
+        w.append("Possible hazmat (spray/battery) — check Seller Central for a dangerous-goods requirement.")
+    return w
+
+
 def _verify_product(prod: dict, cat_slug: str) -> dict | None:
     """Score one product using the real Buy Box + Buy Box ownership data."""
     asin = (prod.get("asin") or "").strip()
@@ -211,6 +245,7 @@ def _verify_product(prod: dict, cat_slug: str) -> dict | None:
         return None
     if _is_multipack(prod.get("title") or "", prod.get("numberOfItems"), prod.get("packageQuantity")):
         return None
+    hard_flags = _product_flags(prod)
 
     st    = prod.get("stats") or {}
     cur   = st.get("current") or []
@@ -272,6 +307,18 @@ def _verify_product(prod: dict, cat_slug: str) -> dict | None:
     if float(result.my_30d or 0) < MIN_MY_UNITS_30D:
         reasons.append(f"low_velocity:your est. share {float(result.my_30d or 0):.0f}/mo<{MIN_MY_UNITS_30D}")
         decision = "PASS"
+    keepa_now = (datetime.now(timezone.utc) - datetime(2011, 1, 1, tzinfo=timezone.utc)).total_seconds() / 60
+    csv = prod.get("csv") or []
+    cliff = offer_count_cliff(csv[I_COUNT_NEW] if len(csv) > I_COUNT_NEW else None, keepa_now)
+    if cliff:
+        reasons.append(f"ip_risk_offer_cliff:{cliff}")
+        decision = "PASS"
+    if is_ip_risk_brand(brand):
+        reasons.append(f"ip_risk_brand:{brand} is reported for IP complaints")
+        decision = "PASS"
+    for flag in hard_flags:
+        reasons.append(flag)
+        decision = "PASS"
     if age_days is not None and age_days < MIN_LISTING_AGE_DAYS:
         reasons.append(f"new_listing:{age_days} days old")
         decision = "PASS"
@@ -303,6 +350,7 @@ def _verify_product(prod: dict, cat_slug: str) -> dict | None:
         "price_stability_pct": round(float(bb_low_90 / bb) * 100, 1),
         "gating_risk": "LOW" if bb_winners >= PF_MIN_BB_WINNERS_90 else "MEDIUM",
         "rank_score": rank_score,
+        "warnings": _product_warnings(prod),
         "listing_age_days": age_days, "bb_fluctuation_pct": fluct_pct,
         "bb_max_90": str(bb_max_90) if bb_max_90 else None,
         "sas_url": build_sas_url(asin, sell_price=bb),
@@ -779,7 +827,7 @@ def run_scan(budget: int = 1000) -> list[dict]:
             try:
                 resp = _get_with_retry(client._request, "product",
                                        {"asin": ",".join(batch), "domain": settings.keepa_domain,
-                                        "stats": 90, "history": 0, "buybox": 1},
+                                        "stats": 90, "history": 1, "days": 180, "buybox": 1},
                                        estimated_cost=cost)
                 keepa_left = resp.get("tokensLeft", keepa_left)
                 found = 0
