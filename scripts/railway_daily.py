@@ -63,8 +63,10 @@ def _update_price_tracking() -> None:
         if not settings.keepa_live_permitted:
             return
 
+        from app.providers.keepa.token_accounting import BudgetLedger
+        from app.providers.keepa.rate_limiter import KeepaRateLimiter
+
         now = datetime.now(timezone.utc)
-        client = KeepaClient(settings.keepa_api_key)
 
         with get_session() as session:
             # Find candidates that need 7d or 14d price check
@@ -89,15 +91,22 @@ def _update_price_tracking() -> None:
             asins = [r.asin for r in rows]
             log.info(f"Checking current prices for {len(asins)} tracked candidates")
 
-            # Use minimal token budget for tracking (1 token per ASIN)
-            prices = client.get_current_prices(asins, budget=len(asins) + 5)
+            # ~1 token per ASIN (stats only, no history)
+            prices = {}
+            with KeepaClient(ledger=BudgetLedger(total_budget=len(asins) * 2 + 5),
+                             rate_limiter=KeepaRateLimiter(plan_rate=settings.keepa_plan_rate)) as client:
+                resp = client.get_products(asins, history=False, stats=1)
+            for p in resp.get("products") or []:
+                bb = (p.get("stats") or {}).get("buyBoxPrice")
+                if isinstance(bb, int) and bb > 0:
+                    prices[p["asin"]] = bb / 100
 
             for row in rows:
                 current = prices.get(row.asin)
                 if current is None:
                     continue
                 age_days = (now - row.scan_date.replace(tzinfo=timezone.utc)).days
-                pct_change = abs(current - row.price_at_find) / row.price_at_find if row.price_at_find else 0
+                pct_change = abs(current - float(row.price_at_find)) / float(row.price_at_find) if row.price_at_find else 0
                 held = pct_change < 0.15  # price within 15% = held
 
                 update = {}

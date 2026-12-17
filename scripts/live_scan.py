@@ -36,6 +36,8 @@ from app.providers.seller_amp.links import build_sas_url
 from app.core.sourcing.retail_brands import all_retail_brands, brand_group
 from app.providers.amazon_sp.eligibility import EligibilityStatus, check_eligibility
 from app.providers.amazon_sp.market import fee_estimates, live_offers
+from app.providers.amazon_sp.catalog import catalog_lookup, store_links
+import re
 
 settings = get_settings()
 cfg    = ScoringConfig(version="live-scan-v3")
@@ -173,6 +175,7 @@ def _pf_selection(brands: list[str]) -> dict:
         "buyBoxIsAmazon":                False,
         "buyBoxStatsSellerCount90_gte":  PF_MIN_BB_WINNERS_90,
         "sort":                          [["current_SALES", "asc"]],
+        "packageQuantity_lte":           1,
         "page": 0, "perPage": 50,
     }
 
@@ -194,6 +197,8 @@ def _verify_product(prod: dict, cat_slug: str) -> dict | None:
         return None
     brand = (prod.get("brand") or "").strip()
     if _is_gated_brand(brand):
+        return None
+    if _is_multipack(prod.get("title") or "", prod.get("numberOfItems"), prod.get("packageQuantity")):
         return None
 
     st    = prod.get("stats") or {}
@@ -350,6 +355,50 @@ def _check_live_offers(client, candidates: list[dict], ledger) -> None:
             c["reasons"].append(f"private_label:{len(real)} live third-party FBA sellers (<{MIN_LIVE_FBA})")
 
 
+BRAND_STATS = REPO / "digests" / "brand_eligibility.json"
+_PACK_RE = re.compile(r"(pack of [0-9]+|[0-9]+[- ]?(pack|pk)[^a-z]|[^a-z]bundle|[^a-z]kit[^a-z]|variety pack|"
+                      r"combo|set of [0-9]+|[0-9]+ ?(piece|pc)s? set|value pack|multipack|multi-pack)", re.I)
+
+
+def _is_multipack(title: str, items=None, pkg=None) -> bool:
+    """Stores sell single units; Amazon-built multi-packs and kits can't be sourced off the shelf."""
+    for v in (items, pkg):
+        if isinstance(v, int) and v > 1:
+            return True
+    return bool(_PACK_RE.search(f" {title} "))
+
+
+def _load_brand_stats() -> dict:
+    try:
+        return json.loads(BRAND_STATS.read_text())
+    except Exception:
+        return {}
+
+
+def _gated_brands_learned(stats: dict) -> set[str]:
+    """Brands where every checked product was gated for this account (3+ samples)."""
+    return {b for b, v in stats.items() if v.get("gated", 0) >= 3 and v.get("eligible", 0) == 0}
+
+
+def _record_brand_stats(catalog: dict, eligibility: dict) -> dict:
+    stats = _load_brand_stats()
+    for a, e in eligibility.items():
+        brand = (catalog.get(a) or {}).get("brand")
+        if not brand:
+            continue
+        v = stats.setdefault(brand, {"eligible": 0, "gated": 0, "approval_url": ""})
+        if e.status == EligibilityStatus.ELIGIBLE:
+            v["eligible"] += 1
+        elif e.status == EligibilityStatus.NOT_ELIGIBLE:
+            v["gated"] += 1
+            url = next((r.split("Request approval: ")[1] for r in e.reasons if "Request approval: " in r), "")
+            if url and not v["approval_url"]:
+                v["approval_url"] = url
+    BRAND_STATS.parent.mkdir(exist_ok=True)
+    BRAND_STATS.write_text(json.dumps(stats, indent=1))
+    return stats
+
+
 ELIG_CACHE = REPO / "digests" / "eligibility_cache.json"
 ELIG_TTL_DAYS = 7
 
@@ -437,7 +486,10 @@ def run_scan(budget: int = 1000) -> list[dict]:
     ledger = BudgetLedger(total_budget=budget)
     rl     = KeepaRateLimiter(plan_rate=settings.keepa_plan_rate)
 
-    brands        = all_retail_brands()
+    learned_gated = _gated_brands_learned(_load_brand_stats())
+    brands        = [b for b in all_retail_brands() if b not in learned_gated]
+    if learned_gated:
+        print(f"Skipping {len(learned_gated)} brands already known to be gated for your account")
     groups        = [brands[i:i + BRANDS_PER_QUERY] for i in range(0, len(brands), BRANDS_PER_QUERY)]
     verify_budget = budget - len(groups) * DISCOVERY_COST - SELLER_RESERVE
     per_group     = max(5, int(verify_budget * 0.6) // VERIFY_COST // len(groups))
@@ -460,10 +512,18 @@ def run_scan(budget: int = 1000) -> list[dict]:
                 break
             label = f"{group[0]} … {group[-1]}"[:34]
             try:
-                fr = _get_with_retry(client.find_products, selection=_pf_selection(group))
-                keepa_left = fr.get("tokensLeft", keepa_left)
-                take = 50 if settings.sp_api_configured else per_group
-                new = [a for a in (fr.get("asinList") or []) if a not in asin_to_cat][:take]
+                found = []
+                pages = 2 if settings.sp_api_configured else 1
+                for page in range(pages):
+                    sel = _pf_selection(group)
+                    sel["page"] = page
+                    fr = _get_with_retry(client.find_products, selection=sel)
+                    keepa_left = fr.get("tokensLeft", keepa_left)
+                    found += fr.get("asinList") or []
+                    if len(fr.get("asinList") or []) < 50:
+                        break
+                take = 100 if settings.sp_api_configured else per_group
+                new = [a for a in found if a not in asin_to_cat][:take]
                 for a in new:
                     asin_to_cat[a] = ""
                 print(f"  {label:<34} {fr.get('totalResults', 0):>5} match | taking {len(new):>2} | {keepa_left} left")
@@ -473,9 +533,19 @@ def run_scan(budget: int = 1000) -> list[dict]:
 
         asins = list(asin_to_cat)
         eligibility: dict[str, object] = {}
+        catalog: dict[str, dict] = {}
+        if settings.sp_api_configured and asins:
+            print(f"\n[PHASE 1a] Amazon catalog lookup on {len(asins)} products (brand, pack size, UPC)")
+            catalog = catalog_lookup(settings, asins)
+            packs = [a for a in asins if _is_multipack((catalog.get(a) or {}).get("title", ""),
+                                                       None, (catalog.get(a) or {}).get("package_quantity"))]
+            gated_b = [a for a in asins if (catalog.get(a) or {}).get("brand") in learned_gated]
+            asins = [a for a in asins if a not in set(packs) | set(gated_b)]
+            print(f"  dropped {len(packs)} multi-packs/bundles, {len(gated_b)} from known-gated brands | {len(asins)} left")
         if settings.sp_api_configured and asins:
             print(f"\n[PHASE 1b] Amazon eligibility for your account on {len(asins)} products (no Keepa tokens)")
             eligibility = _eligibility_map(asins)
+            brand_stats = _record_brand_stats(catalog, eligibility)
             ok = [a for a in asins if eligibility[a].status == EligibilityStatus.ELIGIBLE]
             unk = [a for a in asins if eligibility[a].status == EligibilityStatus.ERROR]
             print(f"  eligible: {len(ok)} | gated: {len(asins) - len(ok) - len(unk)} | check failed: {len(unk)}")
@@ -520,6 +590,9 @@ def run_scan(budget: int = 1000) -> list[dict]:
     for c in candidates:
         e = eligibility.get(c["asin"]) if settings.sp_api_configured else None
         c["eligibility"] = e.status.value if e else "UNVERIFIED"
+        cat = catalog.get(c["asin"]) or {}
+        c["upc"], c["model"] = cat.get("upc", ""), cat.get("model", "")
+        c["store_links"] = store_links(c["brand"], cat.get("title") or c["title"], c["model"], c["upc"])
 
     if candidates and settings.sp_api_configured:
         print(f"\n[PHASE 4] Live Buy Box + exact FBA fees from Amazon on {len(candidates)} candidates")
@@ -559,12 +632,21 @@ def run_scan(budget: int = 1000) -> list[dict]:
         for k, v in sorted(counts.items(), key=lambda x: -x[1])[:10]:
             print(f"  {k}: {v}")
 
+    stats = _load_brand_stats()
+    top_gated = sorted(((b, v) for b, v in stats.items() if v.get("gated") and not v.get("eligible")),
+                       key=lambda kv: -kv[1]["gated"])[:15]
+    if top_gated:
+        print("\n--- Brands to request approval for (most products blocked) ---")
+        for b, v in top_gated:
+            print(f"  {b:<24} {v['gated']:>3} products  {v.get('approval_url', '')}")
+
     out = REPO / "digests" / f"scan_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M')}.json"
     out.parent.mkdir(exist_ok=True)
     out.write_text(json.dumps({
         "candidates": candidates, "all_scored": all_results,
         "tokens_used": ledger.confirmed_consumed, "brands_scanned": len(brands),
         "asins_discovered": len(asin_to_cat),
+        "brands_to_request": [{"brand": b, **v} for b, v in top_gated],
         "gated": [{"asin": a, "reasons": e.reasons} for a, e in eligibility.items()
                   if e.status == EligibilityStatus.NOT_ELIGIBLE],
     }, indent=2, default=str), encoding="utf-8")

@@ -52,3 +52,23 @@ def test_zero_velocity_rejected():
     p["stats"]["current"][3] = 2_000_000
     r = ls._verify_product(p, "automotive")
     assert r["decision"] == "PASS"
+
+
+def test_multipack_and_kits_rejected():
+    assert ls._is_multipack("Lucas Oil Extreme Duty Gun Oil 5 Piece Kit")
+    assert ls._is_multipack("EXPO Dry Erase Cleaner, 8oz Spray Bottle [Pack of 8]")
+    assert ls._is_multipack("GE LED Bulbs 24-Pack")
+    assert ls._is_multipack("Single item", items=24)
+    assert not ls._is_multipack("Rubbermaid Brilliance Food Storage Container, 9.6 Cup")
+    assert not ls._is_multipack("Crayola Kitchen Play Mat")  # 'kit' inside a word is fine
+
+
+def test_brand_learning(tmp_path, monkeypatch):
+    from app.providers.amazon_sp.eligibility import EligibilityResult, EligibilityStatus as S
+    monkeypatch.setattr(ls, "BRAND_STATS", tmp_path / "b.json")
+    cat = {f"A{i}": {"brand": "GatedCo"} for i in range(3)} | {"B0": {"brand": "OpenCo"}}
+    el = {a: EligibilityResult(a, S.NOT_ELIGIBLE, ["x | Request approval: https://u"], [], True, None) for a in list(cat)[:3]}
+    el["B0"] = EligibilityResult("B0", S.ELIGIBLE, [], [], True, None)
+    stats = ls._record_brand_stats(cat, el)
+    assert ls._gated_brands_learned(stats) == {"GatedCo"}
+    assert stats["GatedCo"]["approval_url"] == "https://u"

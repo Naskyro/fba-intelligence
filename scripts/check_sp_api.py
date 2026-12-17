@@ -38,3 +38,8 @@ if prices:
     print("\nExact FBA fees (Fees API):")
     for a, f in fee_estimates(s, prices).items():
         print(f"{a}  at ${prices[a]}: {f}")
+
+print("\nCatalog (brand / pack size / UPC):")
+from app.providers.amazon_sp.catalog import catalog_lookup
+for a, c in catalog_lookup(s, asins).items():
+    print(f"{a}  {c}")

@@ -254,5 +254,13 @@ for rank, row in enumerate(rows, 1):
         )
         st.caption("Opens Seller Amp pre-filled. Shows eligibility (green = you can sell it), live fees, and profit.")
 
+        links = row["raw"].get("store_links") or {}
+        if links:
+            upc = row["raw"].get("upc") or ""
+            model = row["raw"].get("model") or ""
+            ident = f"UPC `{upc}`" if upc else (f"Model `{model}`" if model else "brand + title")
+            st.markdown(f"**Find it in stores** — searching by {ident}. Check the item and count match the Amazon listing.")
+            st.markdown(" &nbsp;·&nbsp; ".join(f"[{name}]({url})" for name, url in links.items()))
+
 st.divider()
 st.caption("Candidates refresh automatically every morning at 8AM UTC. Rankings = ROI × monthly velocity.")
