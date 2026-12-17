@@ -287,22 +287,6 @@ def _get_with_retry(fn, *args, retries=3, **kwargs):
                 raise
 
 
-def _todays_categories(batch_size: int = 7) -> list[tuple[str, int]]:
-    """Return a rotating batch of categories based on today's date.
-
-    Cycles through all 19 categories so every category gets scanned
-    every 3 days without hammering all 19 at once.
-    """
-    all_cats = list(CATEGORIES.items())
-    day_offset = datetime.now().timetuple().tm_yday  # 1-365
-    start = (day_offset * batch_size) % len(all_cats)
-    batch = all_cats[start:start + batch_size]
-    # Wrap around if near the end of the list
-    if len(batch) < batch_size:
-        batch += all_cats[:batch_size - len(batch)]
-    return batch
-
-
 def run_scan(budget: int = 500) -> list[dict]:
     ledger = BudgetLedger(total_budget=budget)
     rl     = KeepaRateLimiter(plan_rate=settings.keepa_plan_rate)
@@ -312,24 +296,23 @@ def run_scan(budget: int = 500) -> list[dict]:
     all_results: list[dict]     = []
     candidates:  list[dict]     = []
 
-    # Fixed discovery cap: 7 categories × 10 tokens = 70 tokens max for discovery
-    # Leaves the rest for scoring
-    todays_cats    = _todays_categories(batch_size=7)
-    discovery_cap  = len(todays_cats) * 12  # 12 tokens per cat (1 category + 10 PF + buffer)
-    scoring_budget = budget - discovery_cap
+    # Reserve ~220 tokens for discovery (19 cats × 1 token + up to 19 PF × 10 tokens)
+    # Remainder goes to scoring
+    discovery_reserve = min(220, int(budget * 0.40))
+    scoring_budget    = budget - discovery_reserve
 
-    print(f"\nFBA Intelligence — Wide Scan ($20-$50)")
-    print(f"Budget: {budget} tokens  |  Categories today: {len(todays_cats)}")
+    print(f"\nFBA Intelligence — Wide Scan ($20-$50, all {len(CATEGORIES)} categories)")
+    print(f"Budget: {budget} tokens  |  Scoring reserve: {scoring_budget}")
     print(f"Timestamp: {datetime.now().strftime('%Y-%m-%d %H:%M')}")
     print("=" * 70)
 
     with KeepaClient(ledger=ledger, rate_limiter=rl) as client:
 
         # ── Phase 1: Discovery (Best Sellers → Product Finder fallback) ───
-        print(f"\n[PHASE 1] Scanning {len(todays_cats)} categories")
-        for cat_name, cat_id in todays_cats:
-            if ledger.available < scoring_budget:
-                print(f"  [BUDGET] Saving remaining tokens for scoring")
+        print(f"\n[PHASE 1] Discovery across all {len(CATEGORIES)} categories")
+        for cat_name, cat_id in CATEGORIES.items():
+            if ledger.available <= scoring_budget:
+                print(f"  [BUDGET] Discovery cap reached, saving tokens for scoring")
                 break
             try:
                 resp = _get_with_retry(client.get_category, cat_id)
@@ -346,7 +329,7 @@ def run_scan(budget: int = 500) -> list[dict]:
 
                 bs_obj   = cat_data.get("bestSellersList") or {}
                 bs_asins = bs_obj.get("bestSellersList") or []
-                new      = [a for a in bs_asins if a not in asin_to_cat][:30]
+                new      = [a for a in bs_asins if a not in asin_to_cat][:25]
                 for a in new:
                     asin_to_cat[a] = slug
                     all_asins.append(a)
@@ -355,7 +338,8 @@ def run_scan(budget: int = 500) -> list[dict]:
                 if new:
                     print(f"  {cat_name[:30]:<30} BS +{len(new):>3} ASINs | {tl} left")
                 else:
-                    # Best sellers empty — use Product Finder as fallback only
+                    # Best Sellers empty — use Product Finder as fallback
+                    # 3s pause between PF calls so tokens refill, avoiding 429
                     if ledger.available > scoring_budget + 10:
                         sel = {
                             "categories_include": [cat_id],
@@ -366,7 +350,7 @@ def run_scan(budget: int = 500) -> list[dict]:
                             "page": 0, "perPage": 20,
                         }
                         try:
-                            time.sleep(1)  # brief pause to avoid rate limit burst
+                            time.sleep(3)  # let tokens partially refill (20/min = 1 per 3s)
                             fr   = _get_with_retry(client.find_products, selection=sel)
                             more = [a for a in fr.get("asinList", []) if a not in asin_to_cat][:20]
                             for a in more:
@@ -374,10 +358,10 @@ def run_scan(budget: int = 500) -> list[dict]:
                                 all_asins.append(a)
                             tl2 = fr.get("tokensLeft", "?")
                             print(f"  {cat_name[:30]:<30} PF +{len(more):>3} ASINs | {tl2} left")
-                        except Exception:
-                            print(f"  {cat_name[:30]:<30} PF failed, skipping")
+                        except Exception as pf_exc:
+                            print(f"  {cat_name[:30]:<30} PF skipped: {pf_exc}")
                     else:
-                        print(f"  {cat_name[:30]:<30} no BS data, skipping PF (budget low)")
+                        print(f"  {cat_name[:30]:<30} no BS data, budget low — skipping")
 
             except Exception as exc:
                 print(f"  {cat_name[:30]:<30} ERROR: {exc}")
