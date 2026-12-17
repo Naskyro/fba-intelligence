@@ -111,7 +111,7 @@ for r in candidates:
     monthly_profit = float(profit) * m30 if m30 > 0 else 0.0
 
     rows.append({
-        "rank_score":     float(roi) * min(m30, 200),   # roi × velocity
+        "rank_score":     float(r.get("rank_score") or float(roi) * min(m30, 200)),
         "asin":           r.get("asin", ""),
         "title":          (r.get("title") or r.get("asin", "")).encode("ascii","replace").decode("ascii")[:60],
         "category":       r.get("category", ""),
@@ -129,6 +129,8 @@ for r in candidates:
         "fba_count":      r.get("count_new") or r.get("competitive_fba") or "?",
         "source_hint":    _source_hint(r.get("category", "")),
         "amazon_on":      r.get("amazon_on_listing", False),
+        "gating_risk":    r.get("gating_risk", "UNKNOWN"),
+        "raw":            r,
     })
 
 rows.sort(key=lambda x: -x["rank_score"])
@@ -167,6 +169,21 @@ for rank, row in enumerate(rows, 1):
             unsafe_allow_html=True,
         )
 
+        raw = row["raw"]
+        if raw.get("bb_winners_90") is not None:
+            trend = raw.get("seller_trend_pct")
+            trend_txt = f"{trend:+d}% vs 90d avg" if trend is not None else "n/a"
+            names = ", ".join(raw.get("bb_seller_names") or []) or "not looked up"
+            st.markdown(
+                f'<div style="background:#161b25;border:1px solid #252d3d;border-radius:8px;padding:10px 14px;margin-bottom:12px;">'
+                f'<b>Buy Box ownership (90d)</b> &nbsp; {raw["bb_winners_90"]} sellers rotating &nbsp;|&nbsp; '
+                f'top seller {raw.get("top_seller_share")}% &nbsp;|&nbsp; Amazon {raw.get("amazon_bb_share")}% &nbsp;|&nbsp; '
+                f'offer count {trend_txt}<br><span style="color:#7a8494;font-size:0.8rem;">Winning sellers: {names}</span></div>',
+                unsafe_allow_html=True,
+            )
+        if raw.get("pl_warning"):
+            st.warning(raw["pl_warning"])
+
         # Action box — the most important info first
         st.markdown(f"""
 | | |
@@ -185,9 +202,9 @@ for rank, row in enumerate(rows, 1):
         st.divider()
 
         # Price health — what Seller Amp would show about price history
-        stab = r.get("price_stability_pct")
-        avg90 = r.get("bb_avg_90")
-        low90 = r.get("bb_low_90")
+        stab = row["raw"].get("price_stability_pct")
+        avg90 = row["raw"].get("bb_avg_90")
+        low90 = row["raw"].get("bb_low_90")
         stab_color = "#5fe0a0" if stab and stab >= 85 else "#f4c76a" if stab and stab >= 70 else "#f47c7c"
         stab_label = "Stable" if stab and stab >= 85 else "Moderate" if stab and stab >= 70 else "Volatile"
 

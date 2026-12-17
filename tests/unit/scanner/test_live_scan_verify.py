@@ -1,0 +1,46 @@
+"""Guards for the live scanner's Buy Box / private-label rules."""
+import importlib.util
+from pathlib import Path
+
+_spec = importlib.util.spec_from_file_location("live_scan", Path(__file__).resolve().parents[3] / "scripts" / "live_scan.py")
+ls = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(ls)
+
+
+def _prod(bb=3000, shares=None, brand="Acme", count=5):
+    cur = [-1] * 36
+    cur[3], cur[11], cur[18] = 5000, count, bb
+    avg = list(cur)
+    mins = [-1] * 36
+    mins[18] = [0, bb]
+    return {
+        "asin": "B000TEST01", "brand": brand, "title": "t", "monthlySold": 300, "packageWeight": 400,
+        "stats": {"current": cur, "avg30": avg, "avg90": avg, "min": mins, "buyBoxPrice": bb,
+                  "buyBoxStats": {k: {"percentageWon": v} for k, v in (shares or {"A": 40, "B": 35, "C": 25}).items()}},
+    }
+
+
+def test_no_buy_box_is_dropped():
+    assert ls._verify_product(_prod(bb=-1), "automotive") is None
+
+
+def test_gated_brand_is_dropped():
+    assert ls._verify_product(_prod(brand="Stanley"), "home_and_kitchen") is None
+
+
+def test_single_seller_dominant_is_private_label_risk():
+    r = ls._verify_product(_prod(shares={"A": 92, "B": 5, "C": 3}), "automotive")
+    assert r["decision"] == "PASS"
+    assert any(x.startswith("private_label_risk") for x in r["reasons"])
+
+
+def test_low_rotation_rejected():
+    r = ls._verify_product(_prod(shares={"A": 60, "B": 40}), "automotive")
+    assert r["decision"] == "PASS"
+    assert any(x.startswith("low_bb_rotation") for x in r["reasons"])
+
+
+def test_amazon_share_read_from_buy_box_stats():
+    r = ls._verify_product(_prod(shares={"A": 30, "B": 30, "C": 20, "ATVPDKIKX0DER": 20}), "automotive")
+    assert r["amazon_bb_share"] == 20.0
+    assert r["bb_winners_90"] == 3
