@@ -44,3 +44,11 @@ def test_amazon_share_read_from_buy_box_stats():
     r = ls._verify_product(_prod(shares={"A": 30, "B": 30, "C": 20, "ATVPDKIKX0DER": 20}), "automotive")
     assert r["amazon_bb_share"] == 20.0
     assert r["bb_winners_90"] == 3
+
+
+def test_zero_velocity_rejected():
+    p = _prod()
+    p["monthlySold"] = None
+    p["stats"]["current"][3] = 2_000_000
+    r = ls._verify_product(p, "automotive")
+    assert r["decision"] == "PASS"

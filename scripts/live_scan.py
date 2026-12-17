@@ -33,6 +33,7 @@ from app.providers.keepa.rate_limiter import KeepaRateLimiter
 from app.core.scoring.scorer import AsinSnapshot, Scorer, ScoringConfig
 from app.core.scoring.fee_card import LARGE_STANDARD
 from app.providers.seller_amp.links import build_sas_url
+from app.core.sourcing.retail_brands import all_retail_brands, brand_group
 
 settings = get_settings()
 cfg    = ScoringConfig(version="live-scan-v3")
@@ -109,7 +110,12 @@ I_AMAZON, I_NEW, I_SALES, I_COUNT_NEW, I_BUY_BOX = 0, 1, 3, 11, 18
 PF_MAX_RANK          = 150_000
 PF_MIN_FBA_OFFERS    = 3     # 3+ FBA sellers live right now
 PF_MIN_BB_WINNERS_90 = 3     # 3+ different sellers won the Buy Box in 90 days
-MAX_TOP_SELLER_SHARE = 0.80  # one seller holding >80% of the Buy Box = PL / brand-controlled
+MAX_TOP_SELLER_SHARE = 0.80
+MIN_MY_UNITS_30D     = 5     # your estimated sales/month after sharing the Buy Box  # one seller holding >80% of the Buy Box = PL / brand-controlled
+
+BRANDS_PER_QUERY = 15  # retail brands per Product Finder call
+MIN_LIVE_FBA     = 3   # live FBA sellers (excluding Amazon + brand-named sellers) — SAS flags PL below 3
+OFFERS_COST      = 7   # tokens per product for the live-offers check (observed ~6.7)
 
 DISCOVERY_COST = 12   # tokens per Product Finder call (observed ~11)
 VERIFY_COST    = 3    # tokens per product with stats+buybox (observed 3)
@@ -154,9 +160,9 @@ def _get_with_retry(fn, *args, retries=3, **kwargs):
                 raise
 
 
-def _pf_selection(cat_id: int) -> dict:
+def _pf_selection(brands: list[str]) -> dict:
     return {
-        "categories_include":            [cat_id],
+        "brand":                         brands,
         "current_BUY_BOX_SHIPPING_gte":  PF_PRICE_MIN,
         "current_BUY_BOX_SHIPPING_lte":  PF_PRICE_MAX,
         "current_SALES_gte":             1,
@@ -167,6 +173,16 @@ def _pf_selection(cat_id: int) -> dict:
         "sort":                          [["current_SALES", "asc"]],
         "page": 0, "perPage": 50,
     }
+
+
+_CAT_BY_ID = {cid: _cat_slug(name) for name, cid in CATEGORIES.items()}
+
+
+def _slug_for(prod: dict) -> str:
+    for cid in [prod.get("rootCategory")] + list(prod.get("categories") or []):
+        if cid in _CAT_BY_ID:
+            return _CAT_BY_ID[cid]
+    return "home_and_kitchen"
 
 
 def _verify_product(prod: dict, cat_slug: str) -> dict | None:
@@ -188,7 +204,11 @@ def _verify_product(prod: dict, cat_slug: str) -> dict | None:
     if bb is None:
         return None                                   # no Buy Box = unusable
     bb_avg_90 = _cents(_at(avg90, I_BUY_BOX)) or bb
-    bb_low_90 = _cents(_at(mins, I_BUY_BOX)) or bb
+    bb_avg_30 = _cents(_at(avg30, I_BUY_BOX)) or bb_avg_90
+    true_low  = _cents(_at(mins, I_BUY_BOX)) or bb
+    # Stability anchor = the lower of the 30/90-day averages. The absolute 90-day
+    # minimum is one data point and a single flash dip would reject a stable listing.
+    bb_low_90 = min(bb_avg_30, bb_avg_90)
 
     shares = {sid: (v.get("percentageWon") or 0) / 100 for sid, v in (st.get("buyBoxStats") or {}).items()}
     amz    = shares.get(AMAZON_SELLER_ID, 0.0)
@@ -222,6 +242,9 @@ def _verify_product(prod: dict, cat_slug: str) -> dict | None:
     if top_share > MAX_TOP_SELLER_SHARE:
         reasons.append(f"private_label_risk:one seller holds {top_share:.0%} of Buy Box")
         decision = "PASS"
+    if float(result.my_30d or 0) < MIN_MY_UNITS_30D:
+        reasons.append(f"low_velocity:your est. share {float(result.my_30d or 0):.0f}/mo<{MIN_MY_UNITS_30D}")
+        decision = "PASS"
     if bb_winners < 3:
         reasons.append(f"low_bb_rotation:{bb_winners} sellers winning Buy Box")
         decision = "PASS"
@@ -232,7 +255,7 @@ def _verify_product(prod: dict, cat_slug: str) -> dict | None:
 
     return {
         "asin": asin, "title": (prod.get("title") or "")[:90], "brand": brand,
-        "category": cat_slug, "decision": decision, "reasons": reasons,
+        "category": cat_slug, "source_group": brand_group(brand), "decision": decision, "reasons": reasons,
         "P": result.P, "P_stress": result.P_stress, "max_cogs": result.max_cogs,
         "my_30d": result.my_30d, "suggested_qty": result.suggested_qty,
         "count_new": count_new, "competitive_fba": count_new,
@@ -243,7 +266,7 @@ def _verify_product(prod: dict, cat_slug: str) -> dict | None:
         "seller_trend_pct": seller_trend, "offers_avg30": count_30, "offers_avg90": count_90,
         "monthly_sold": monthly if monthly_ok else None, "sales_rank": rank,
         "weight_oz": round(weight_oz, 1),
-        "bb_avg_90": str(bb_avg_90), "bb_low_90": str(bb_low_90),
+        "bb_avg_90": str(bb_avg_90), "bb_low_90": str(true_low), "bb_avg_30": str(bb_avg_30),
         "price_stability_pct": round(float(bb_low_90 / bb) * 100, 1),
         "gating_risk": "LOW" if bb_winners >= 3 else "MEDIUM",
         "rank_score": rank_score,
@@ -258,14 +281,39 @@ def _load_seller_cache() -> dict:
         return {}
 
 
-def _flag_private_label(client, candidates: list[dict], ledger) -> None:
-    """SAS-style PL check: does a Buy Box seller's storefront name match the brand?
+def _check_live_offers(client, candidates: list[dict], ledger) -> None:
+    """Pull the live offer list for each candidate and apply Seller Amp's PL rule.
 
-    Also warns on brand families where every listing is held by the identical
-    seller set (a brand running several storefronts).
+    Rejects when fewer than MIN_LIVE_FBA real third-party FBA sellers are live
+    (Amazon and sellers whose storefront name matches the brand don't count).
     """
     cache = _load_seller_cache()
-    need  = sorted({sid for c in candidates for sid in c["bb_seller_ids"][:4] if sid not in cache})
+    by_asin = {c["asin"]: c for c in candidates}
+    asins = list(by_asin)
+    for i in range(0, len(asins), 10):
+        batch = asins[i:i + 10]
+        if ledger.available < len(batch) * OFFERS_COST:
+            for a in asins[i:]:
+                by_asin[a]["pl_warning"] = "Live seller list not checked (token budget) — verify in Seller Amp"
+            break
+        try:
+            resp = _get_with_retry(client._request, "product",
+                                   {"asin": ",".join(batch), "domain": settings.keepa_domain, "stats": 1,
+                                    "history": 0, "offers": 20, "only-live-offers": 1},
+                                   estimated_cost=len(batch) * OFFERS_COST)
+        except Exception as exc:
+            print(f"  live offers skipped: {exc}")
+            break
+        for prod in resp.get("products") or []:
+            c = by_asin.get(prod.get("asin"))
+            if not c:
+                continue
+            offers = prod.get("offers") or []
+            live = [offers[j] for j in (prod.get("liveOffersOrder") or []) if j < len(offers)]
+            c["_live_fba"] = sorted({o.get("sellerId") for o in live
+                                     if o.get("isFBA") and o.get("condition") == 1 and not o.get("isAmazon")})
+
+    need = sorted({sid for c in candidates for sid in c.get("_live_fba", []) if sid not in cache})
     for i in range(0, len(need), 100):
         chunk = need[i:i + 100]
         if ledger.available < len(chunk) + 2:
@@ -282,33 +330,35 @@ def _flag_private_label(client, candidates: list[dict], ledger) -> None:
     SELLER_CACHE.parent.mkdir(exist_ok=True)
     SELLER_CACHE.write_text(json.dumps(cache))
 
-    families: dict[str, set] = {}
     for c in candidates:
-        families.setdefault(_norm(c["brand"]), set()).add(frozenset(c["bb_seller_ids"]))
-
-    for c in candidates:
+        if "_live_fba" not in c:
+            continue
         b = _norm(c["brand"])
-        names = [cache.get(sid, "") for sid in c["bb_seller_ids"]]
-        c["bb_seller_names"] = [n for n in names if n]
-        hit = next((n for n in names if len(b) >= 3 and len(_norm(n)) >= 3
-                    and (b in _norm(n) or _norm(n) in b)), None)
-        if hit:
+        brand_sellers, real = [], []
+        for sid in c.pop("_live_fba"):
+            n = _norm(cache.get(sid, ""))
+            (brand_sellers if len(b) >= 3 and len(n) >= 3 and (b in n or n in b) else real).append(sid)
+        c["live_fba_sellers"] = len(real)
+        c["bb_seller_names"] = [cache.get(sid, "") for sid in real if cache.get(sid)]
+        if brand_sellers:
             c["decision"] = "PASS"
-            c["reasons"].append(f"private_label:seller '{hit}' matches brand '{c['brand']}'")
-        elif b and sum(1 for x in candidates if _norm(x["brand"]) == b) >= 2 and len(families[b]) == 1:
-            c["pl_warning"] = "Same seller group holds every listing of this brand — possibly brand-controlled"
+            c["reasons"].append(f"private_label:brand sells its own listing ({cache.get(brand_sellers[0])})")
+        elif len(real) < MIN_LIVE_FBA:
+            c["decision"] = "PASS"
+            c["reasons"].append(f"private_label:{len(real)} live third-party FBA sellers (<{MIN_LIVE_FBA})")
 
 
 def run_scan(budget: int = 1000) -> list[dict]:
     ledger = BudgetLedger(total_budget=budget)
     rl     = KeepaRateLimiter(plan_rate=settings.keepa_plan_rate)
 
-    cats          = list(CATEGORIES.items())
-    verify_budget = budget - len(cats) * DISCOVERY_COST - SELLER_RESERVE
-    per_cat       = max(3, verify_budget // VERIFY_COST // len(cats))
+    brands        = all_retail_brands()
+    groups        = [brands[i:i + BRANDS_PER_QUERY] for i in range(0, len(brands), BRANDS_PER_QUERY)]
+    verify_budget = budget - len(groups) * DISCOVERY_COST - SELLER_RESERVE
+    per_group     = max(5, int(verify_budget * 0.6) // VERIFY_COST // len(groups))
 
-    print(f"\nFBA Intelligence — Wide Scan ($20-$50, all {len(cats)} categories)")
-    print(f"Budget: {budget} tokens | verifying up to {per_cat} products per category")
+    print(f"\nFBA Intelligence — Retail-brand Scan ($20-$50, {len(brands)} store brands)")
+    print(f"Budget: {budget} tokens | up to {per_group} products per brand group")
     print(f"Filters: real Buy Box, {PF_MIN_FBA_OFFERS}+ FBA sellers, {PF_MIN_BB_WINNERS_90}+ Buy Box winners, Amazon not holding BB")
     print(f"Timestamp: {datetime.now().strftime('%Y-%m-%d %H:%M')}")
     print("=" * 70)
@@ -318,28 +368,29 @@ def run_scan(budget: int = 1000) -> list[dict]:
     keepa_left = None
 
     with KeepaClient(ledger=ledger, rate_limiter=rl) as client:
-        print("\n[PHASE 1] Discovery")
-        for cat_name, cat_id in cats:
+        print("\n[PHASE 1] Discovery by retail brand")
+        for gi, group in enumerate(groups, 1):
             if keepa_left is not None and keepa_left < DISCOVERY_COST + 5:
                 print(f"  [RATE LIMIT] Keepa has {keepa_left} tokens — stopping discovery")
                 break
+            label = f"{group[0]} … {group[-1]}"[:34]
             try:
-                fr = _get_with_retry(client.find_products, selection=_pf_selection(cat_id))
+                fr = _get_with_retry(client.find_products, selection=_pf_selection(group))
                 keepa_left = fr.get("tokensLeft", keepa_left)
-                new = [a for a in (fr.get("asinList") or []) if a not in asin_to_cat][:per_cat]
+                new = [a for a in (fr.get("asinList") or []) if a not in asin_to_cat][:per_group]
                 for a in new:
-                    asin_to_cat[a] = _cat_slug(cat_name)
-                print(f"  {cat_name[:28]:<28} {fr.get('totalResults', 0):>6} match | taking {len(new):>2} | {keepa_left} left")
+                    asin_to_cat[a] = ""
+                print(f"  {label:<34} {fr.get('totalResults', 0):>5} match | taking {len(new):>2} | {keepa_left} left")
                 time.sleep(1)
             except Exception as exc:
-                print(f"  {cat_name[:28]:<28} ERROR: {exc}")
+                print(f"  {label:<34} ERROR: {exc}")
 
         asins = list(asin_to_cat)
         print(f"\n[PHASE 2] Verifying {len(asins)} products (Buy Box ownership, price history)")
         for i in range(0, len(asins), 20):
             batch = asins[i:i + 20]
             cost  = len(batch) * VERIFY_COST
-            if ledger.available < cost + SELLER_RESERVE // 2:
+            if ledger.available < cost + SELLER_RESERVE + 10 * OFFERS_COST:
                 print(f"  [BUDGET] {ledger.available} tokens left — stopping")
                 break
             if keepa_left is not None and keepa_left < cost:
@@ -353,7 +404,7 @@ def run_scan(budget: int = 1000) -> list[dict]:
                 keepa_left = resp.get("tokensLeft", keepa_left)
                 found = 0
                 for prod in resp.get("products") or []:
-                    r = _verify_product(prod, asin_to_cat.get(prod.get("asin"), "home_and_kitchen"))
+                    r = _verify_product(prod, _slug_for(prod))
                     if r:
                         all_results.append(r)
                         found += r["decision"] in ("CANDIDATE", "BUY")
@@ -363,8 +414,8 @@ def run_scan(budget: int = 1000) -> list[dict]:
 
         candidates = [r for r in all_results if r["decision"] in ("CANDIDATE", "BUY")]
         if candidates:
-            print(f"\n[PHASE 3] Private-label check on {len(candidates)} candidates")
-            _flag_private_label(client, candidates, ledger)
+            print(f"\n[PHASE 3] Live seller check on {len(candidates)} candidates")
+            _check_live_offers(client, candidates, ledger)
             candidates = [r for r in candidates if r["decision"] in ("CANDIDATE", "BUY")]
 
     candidates.sort(key=lambda r: -r["rank_score"])
@@ -379,7 +430,7 @@ def run_scan(budget: int = 1000) -> list[dict]:
         print(f"\n#{n} score={r['rank_score']}  {r['asin']}  {r['category']}")
         print(f"   {t}")
         print(f"   BB=${float(r['P']):.2f}  max_buy=${float(r['max_cogs']):.2f}  est_sales/mo={float(r['my_30d'] or 0):.0f}")
-        print(f"   BB winners(90d)={r['bb_winners_90']}  top seller={r['top_seller_share']}%  Amazon={r['amazon_bb_share']}%  offers trend={trend}")
+        print(f"   live FBA sellers={r.get('live_fba_sellers', '?')}  BB winners(90d)={r['bb_winners_90']}  top seller={r['top_seller_share']}%  Amazon={r['amazon_bb_share']}%  offers trend={trend}")
         if r.get("pl_warning"):
             print(f"   WARNING: {r['pl_warning']}")
         print(f"   SAS: {r['sas_url']}")
@@ -400,7 +451,7 @@ def run_scan(budget: int = 1000) -> list[dict]:
     out.parent.mkdir(exist_ok=True)
     out.write_text(json.dumps({
         "candidates": candidates, "all_scored": all_results,
-        "tokens_used": ledger.confirmed_consumed, "categories_scanned": len(cats),
+        "tokens_used": ledger.confirmed_consumed, "brands_scanned": len(brands),
         "asins_discovered": len(asin_to_cat),
     }, indent=2, default=str), encoding="utf-8")
     print(f"\nSaved: {out.name}")
