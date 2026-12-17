@@ -1,6 +1,10 @@
 """Retail Arbitrage Scanner — find, evaluate, and rank sourcing opportunities."""
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
 from decimal import Decimal
 
 import streamlit as st
@@ -165,3 +169,5 @@ if evaluate and asin_input.strip():
 
 elif evaluate:
     st.warning("Enter at least one ASIN.")
+
+

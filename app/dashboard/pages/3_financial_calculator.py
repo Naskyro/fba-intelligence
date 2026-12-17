@@ -1,6 +1,10 @@
 """Financial Calculator page — unit economics with configurable assumptions."""
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
 from decimal import Decimal
 
 import streamlit as st
@@ -100,3 +104,5 @@ if result.break_even_landed_cost is not None:
     st.metric("Max affordable landed cost", f"${result.break_even_landed_cost:.2f}")
 if result.break_even_cpc is not None:
     st.metric("Break-even CPC", f"${result.break_even_cpc:.2f}")
+
+

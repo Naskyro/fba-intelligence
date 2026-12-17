@@ -1,6 +1,10 @@
 """Financial Stress Tests page — Scenarios A–E and cash-flow simulation."""
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
 from decimal import Decimal
 
 import streamlit as st
@@ -92,3 +96,5 @@ if sim.warnings:
 # Weekly cash chart
 cash_data = {f"Week {s.week}": float(s.cash) for s in sim.weeks}
 st.line_chart(cash_data)
+
+

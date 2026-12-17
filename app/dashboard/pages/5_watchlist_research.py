@@ -1,6 +1,10 @@
 """Watchlist & Research page — candidates, notes, and research checklist."""
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
 import streamlit as st
 
 st.set_page_config(page_title="Watchlist & Research | FBA Intelligence", layout="wide")
@@ -30,3 +34,5 @@ try:
             st.write("No candidates yet.")
 except Exception as exc:
     st.warning(f"Database not available: {exc}")
+
+

@@ -347,7 +347,7 @@ def run_scan(budget: int = 1000) -> list[dict]:
                             "current_NEW_gte":    PF_PRICE_MIN,
                             "current_NEW_lte":    PF_PRICE_MAX,
                             "current_SALES_lte":  PF_BSR_MAX,
-                            "page": 0, "perPage": 20,
+                            "page": 0, "perPage": 50,
                         }
                         try:
                             time.sleep(3)  # let tokens partially refill (20/min = 1 per 3s)
