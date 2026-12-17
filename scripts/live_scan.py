@@ -124,10 +124,18 @@ def _extract_prices(stats: dict) -> dict:
     if fba_avg_90 and (bb_avg_90 is None or fba_avg_90 < bb_avg_90):
         bb_avg_90 = fba_avg_90
 
+    # bb_is_real = there is an actual live Buy Box price, not a fallback estimate
+    bb_is_real = bb_current is not None
+
     if bb_avg_90 is None and bb_current is not None:
         bb_avg_90 = bb_current
     if bb_low_90 is None and bb_current is not None:
         bb_low_90 = (bb_current * Decimal("0.85")).quantize(CENT, ROUND_HALF_UP)
+
+    # Price stability: how close is the 90d low to current? 100% = rock solid
+    price_stability_pct = None
+    if bb_current and bb_low_90 and bb_current > 0:
+        price_stability_pct = round(float(bb_low_90 / bb_current) * 100, 1)
 
     amazon_on = _safe_price(_idx(cur, 0)) is not None
     count_new = _idx(cur, 3) or _idx(avg90, 3) or 0
@@ -135,13 +143,15 @@ def _extract_prices(stats: dict) -> dict:
         count_new = int(count_new)
 
     return {
-        "bb_current":       bb_current,
-        "bb_avg_90":        bb_avg_90,
-        "bb_low_90":        bb_low_90,
-        "amazon_on_listing":amazon_on,
-        "count_new":        int(count_new),
-        "review_count":     _idx(cur, 35),
-        "rating_tenths":    _idx(cur, 34),
+        "bb_current":           bb_current,
+        "bb_avg_90":            bb_avg_90,
+        "bb_low_90":            bb_low_90,
+        "bb_is_real":           bb_is_real,
+        "price_stability_pct":  price_stability_pct,
+        "amazon_on_listing":    amazon_on,
+        "count_new":            int(count_new),
+        "review_count":         _idx(cur, 35),
+        "rating_tenths":        _idx(cur, 34),
     }
 
 
@@ -173,9 +183,14 @@ def _score_product(prod: dict, cat_slug: str) -> dict | None:
         stats  = prod.get("stats") or {}
         prices = _extract_prices(stats)
         bb     = prices["bb_current"]
+        bb_is_real = prices["bb_is_real"]  # False = no active Buy Box, only estimated
+
+        # Hard reject if no active Buy Box — can't price or trend without it
+        if not bb_is_real or bb is None:
+            return None
 
         # $20-$50 hard band (slight edges: $18-$55)
-        if bb is None or bb < Decimal("18") or bb > Decimal("55"):
+        if bb < Decimal("18") or bb > Decimal("55"):
             return None
 
         brand = (prod.get("brand") or "").strip()
@@ -245,7 +260,10 @@ def _score_product(prod: dict, cat_slug: str) -> dict | None:
             "rating_tenths":  prices["rating_tenths"],
             "weight_oz":      round(weight_oz, 1),
             "sas_url":        sas_url,
-            "gating_risk":    gating,
+            "gating_risk":          gating,
+            "price_stability_pct":  prices.get("price_stability_pct"),
+            "bb_avg_90":            str(prices["bb_avg_90"]) if prices["bb_avg_90"] else None,
+            "bb_low_90":            str(prices["bb_low_90"]) if prices["bb_low_90"] else None,
         }
     except Exception:
         return None

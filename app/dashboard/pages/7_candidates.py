@@ -182,6 +182,27 @@ for rank, row in enumerate(rows, 1):
 
         st.divider()
 
+        # Price health — what Seller Amp would show about price history
+        stab = r.get("price_stability_pct")
+        avg90 = r.get("bb_avg_90")
+        low90 = r.get("bb_low_90")
+        stab_color = "#5fe0a0" if stab and stab >= 85 else "#f4c76a" if stab and stab >= 70 else "#f47c7c"
+        stab_label = "Stable" if stab and stab >= 85 else "Moderate" if stab and stab >= 70 else "Volatile"
+
+        st.markdown(
+            f'<div style="background:#0d1f14;border:1px solid {stab_color}44;border-radius:8px;'
+            f'padding:10px 14px;margin-bottom:12px;">'
+            f'<span style="color:{stab_color};font-weight:700;">Price History ({stab_label})</span>'
+            f'&nbsp;&nbsp;'
+            f'Current: <b>${float(row["P"]):.2f}</b> &nbsp;|&nbsp; '
+            f'90d avg: <b>${float(avg90):.2f}</b> &nbsp;|&nbsp; '
+            f'90d low: <b>${float(low90):.2f}</b> &nbsp;|&nbsp; '
+            f'Stability: <b style="color:{stab_color}">{stab}%</b>'
+            f'</div>' if avg90 and low90 and stab else
+            '<div style="background:#1e1a0d;border:1px solid #f4c76a44;border-radius:8px;padding:10px 14px;margin-bottom:12px;color:#f4c76a;">No 90-day price history — price trend unknown</div>',
+            unsafe_allow_html=True,
+        )
+
         # Fee breakdown
         c1, c2, c3, c4, c5 = st.columns(5)
         c1.metric("Amazon BB price", f"${float(row['P']):.2f}")
