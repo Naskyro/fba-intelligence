@@ -283,6 +283,13 @@ for rank, row in enumerate(rows, 1):
         )
         st.caption("Opens Seller Amp pre-filled. Shows eligibility (green = you can sell it), live fees, and profit.")
 
+        found = row["raw"].get("source_found")
+        if found:
+            st.success(f"Found at **{found['store']}** for **${found['price']:.2f}** "
+                       f"(${found['landed']:.2f} with tax) — under your ${float(row['max_cogs']):.2f} max. "
+                       f"[Open listing]({found['link']}) · confirm size/count match and that it's in stock.")
+        elif row["raw"].get("source_checked"):
+            st.info("Checked Google Shopping: no matching store listing under your max price right now. Try in-store / clearance.")
         upc = row["raw"].get("upc") or ""
         links = store_links(row["raw"].get("brand") or "", row["raw"].get("title") or row["title"],
                             row["raw"].get("model") or "", upc)

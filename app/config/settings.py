@@ -53,6 +53,9 @@ class Settings(BaseSettings):
     price_max: float = 50.0
     # "starter" = looser margins to build the first ~200 sales; "strict" = full thresholds
     scan_mode: str = "starter"
+    # SerpApi Google Shopping (real store prices). Free tier ~100 searches/month.
+    serpapi_key: str = ""
+    serpapi_max_per_scan: int = 10
 
     # Retail arbitrage
     ra_min_roi_pct: float = 30.0

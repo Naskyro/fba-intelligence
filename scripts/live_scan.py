@@ -33,6 +33,8 @@ from app.providers.keepa.rate_limiter import KeepaRateLimiter
 from app.core.scoring.scorer import AsinSnapshot, Scorer, ScoringConfig
 from app.core.scoring.fee_card import LARGE_STANDARD
 from app.providers.seller_amp.links import build_sas_url
+from app.providers.sourcing.google_shopping import find_offers
+from app.providers.amazon_sp.catalog import _short_query
 from app.core.sourcing.ip_risk import is_ip_risk_brand, offer_count_cliff
 from app.core.sourcing.retail_brands import STORE_BRANDS, all_retail_brands, brand_group
 from app.providers.amazon_sp.eligibility import EligibilityStatus, check_eligibility
@@ -554,6 +556,31 @@ def _apply_live_amazon(candidates: list[dict]) -> None:
 STOREFRONT_CACHE = REPO / "digests" / "storefront_cache.json"
 
 
+def _find_sources(candidates: list[dict]) -> None:
+    """Look up real online store prices (SerpApi Google Shopping) for the top candidates."""
+    tax = Decimal(str(settings.sales_tax_rate))
+    for c in candidates[:settings.serpapi_max_per_scan]:
+        mc = Decimal(str(c.get("max_cogs") or 0))
+        if mc <= 0:
+            continue
+        q = _short_query(c.get("brand") or "", c.get("title") or "")
+        res = find_offers(settings.serpapi_key, q, c.get("title") or "", c.get("brand") or "",
+                          max_price=float(mc / (1 + tax)))
+        c["source_checked"] = True
+        if res["error"]:
+            c["source_error"] = res["error"]
+            print(f"  {c['asin']}: lookup failed — {res['error']}")
+            continue
+        c["source_offers"] = res["offers"]
+        ok = [o for o in res["offers"] if Decimal(str(o["price"])) * (1 + tax) <= mc]
+        if ok:
+            best = ok[0]
+            c["source_found"] = {**best, "landed": float((Decimal(str(best["price"])) * (1 + tax)).quantize(CENT))}
+            print(f"  {c['asin']}: {best['store']} ${best['price']:.2f} (+tax ${c['source_found']['landed']:.2f} <= max ${mc})")
+        else:
+            print(f"  {c['asin']}: no matching store under ${mc / (1 + tax):.2f}")
+
+
 def _buy_plan(candidates: list[dict]) -> dict:
     """Spread the inventory budget across the best candidates.
 
@@ -564,8 +591,11 @@ def _buy_plan(candidates: list[dict]) -> dict:
     budget = Decimal(str(settings.inventory_budget))
     cap = budget * Decimal(str(settings.max_sku_share))
     left, lines = budget, []
+    sourced = settings.serpapi_key and any(c.get("source_checked") for c in candidates)
     for c in candidates:
-        unit = Decimal(str(c.get("max_cogs") or 0))   # landed ceiling incl. tax
+        if sourced and not c.get("source_found"):
+            continue
+        unit = Decimal(str(c["source_found"]["landed"] if c.get("source_found") else c.get("max_cogs") or 0))
         if unit <= 0:
             continue
         month = int(Decimal(str(c.get("my_30d") or 0)))
@@ -578,6 +608,8 @@ def _buy_plan(candidates: list[dict]) -> dict:
                        if fees is not None else None)
         c.update({"plan_qty": qty, "plan_spend": spend})
         lines.append({"asin": c["asin"], "title": c["title"][:60], "qty": qty, "max_unit_cost": unit,
+                      "store": (c.get("source_found") or {}).get("store"),
+                      "store_link": (c.get("source_found") or {}).get("link"),
                       "spend": spend,
                       "est_profit": (profit_unit * qty).quantize(CENT) if profit_unit is not None else None})
         left -= spend
@@ -863,6 +895,10 @@ def run_scan(budget: int = 1000) -> list[dict]:
         print(f"  {len(candidates)} still pass with Amazon's live data")
 
     candidates.sort(key=lambda r: -r["rank_score"])
+    if candidates and settings.serpapi_key:
+        print(f"\n[PHASE 5] Real store prices (Google Shopping) for top {min(len(candidates), settings.serpapi_max_per_scan)}")
+        _find_sources(candidates)
+        candidates.sort(key=lambda r: (not r.get("source_found"), -r["rank_score"]))
     plan = _buy_plan(candidates)
 
     print(f"\n{'=' * 70}")
@@ -895,7 +931,7 @@ def run_scan(budget: int = 1000) -> list[dict]:
     if plan["lines"]:
         print(f"\n--- Buy plan: ${plan['budget']:.0f} budget, max {settings.max_sku_share:.0%} per product ---")
         for ln in plan["lines"]:
-            print(f"  {ln['qty']:>3} x {ln['asin']}  up to ${ln['max_unit_cost']:.2f}/unit = ${ln['spend']:.2f}"
+            print(f"  {ln['qty']:>3} x {ln['asin']}  {('@ ' + ln['store']) if ln.get('store') else 'up to'} ${ln['max_unit_cost']:.2f}/unit = ${ln['spend']:.2f}"
                   f"  (est. profit {'$' + format(ln['est_profit'], '.2f') if ln['est_profit'] is not None else 'n/a'})"
                   f"  {ln['title'][:40]}")
         print(f"  allocated ${plan['allocated']:.2f} | unspent ${plan['remaining']:.2f}")
