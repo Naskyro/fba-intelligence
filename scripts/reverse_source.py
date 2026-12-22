@@ -114,6 +114,11 @@ def run(n_queries: int = 15, keepa_budget: int = 300) -> list[dict]:
     if not matched:
         return []
 
+    return confirm(matched, keepa_budget, "rev")
+
+
+def confirm(matched: dict, keepa_budget: int = 300, tag: str = "rev") -> list[dict]:
+    """Steps 3-5: eligibility, Keepa rules, Amazon live data, real store price vs max buy."""
     # 3. eligibility
     elig = ls._eligibility_map(list(matched))
     asins = [a for a in matched if elig[a].status == EligibilityStatus.ELIGIBLE]
@@ -179,12 +184,14 @@ def run(n_queries: int = 15, keepa_budget: int = 300) -> list[dict]:
         print(f"    {f['link']}")
 
     plan = ls._buy_plan(confirmed)
-    out = ls.REPO / "digests" / f"scan_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M')}_rev.json"
-    out.write_text(json.dumps({"mode": "reverse", "candidates": confirmed, "all_scored": results,
+    out = ls.REPO / "digests" / f"scan_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M')}_{tag}.json"
+    out.write_text(json.dumps({"mode": tag, "candidates": confirmed, "all_scored": results,
                                "buy_plan": plan, "deals_found": len(store_deals), "matched": len(matched)},
                               indent=2, default=str), encoding="utf-8")
     print(f"Saved: {out.name}")
     return confirmed
+
+
 
 
 if __name__ == "__main__":
