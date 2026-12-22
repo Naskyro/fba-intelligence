@@ -28,6 +28,11 @@ from app.providers.keepa.rate_limiter import KeepaRateLimiter  # noqa: E402
 from app.providers.keepa.token_accounting import BudgetLedger  # noqa: E402
 from app.providers.sourcing.google_shopping import _matches, deals  # noqa: E402
 
+import logging
+logging.getLogger("sqlalchemy.engine").setLevel(logging.WARNING)
+logging.getLogger("sqlalchemy.engine.Engine").setLevel(logging.WARNING)
+logging.getLogger("httpx").setLevel(logging.WARNING)
+
 S = ls.settings
 TAX = Decimal(str(S.sales_tax_rate))
 
@@ -127,8 +132,18 @@ def run(n_queries: int = 15, keepa_budget: int = 300) -> list[dict]:
                                    estimated_cost=len(batch) * ls.VERIFY_COST)
             for prod in resp.get("products") or []:
                 r = ls._verify_product(prod, ls._slug_for(prod))
+                d = matched.get(prod.get("asin"), {}).get("deal", {})
+                st = prod.get("stats") or {}
+                bb = (st.get("buyBoxPrice") or -1) / 100
+                tag = f"  {prod.get('asin')}  {d.get('store', '?')} ${d.get('price', 0):.2f} -> Amazon BB "                       f"{'$%.2f' % bb if bb > 0 else 'none'} | {(prod.get('title') or '')[:45]}"
                 if r:
                     results.append(r)
+                    if r["decision"] not in ("CANDIDATE", "BUY"):
+                        print(tag + "\n      rejected: " + "; ".join(x for x in r["reasons"] if not x.startswith("monthly_sold_est"))[:160])
+                else:
+                    why = ("no Buy Box" if bb <= 0 else f"outside ${ls.PF_PRICE_MIN // 100}-${ls.PF_PRICE_MAX // 100}"
+                           if not (ls.PF_PRICE_MIN <= bb * 100 <= ls.PF_PRICE_MAX) else "multi-pack / gated brand")
+                    print(tag + "\n      rejected: " + why)
         cands = [r for r in results if r["decision"] in ("CANDIDATE", "BUY")]
         print(f"[4] pass Keepa checks: {len(cands)} / {len(results)}")
         if cands:
@@ -140,6 +155,9 @@ def run(n_queries: int = 15, keepa_budget: int = 300) -> list[dict]:
         ls._apply_live_amazon(cands)
         cands = [r for r in cands if r["decision"] in ("CANDIDATE", "BUY")]
     confirmed = []
+    for c in [x for x in cands]:
+        d0 = matched[c["asin"]]["deal"]
+        print(f"  {c['asin']}  {d0['store']} ${d0['price']:.2f} -> Amazon ${float(c['P']):.2f} | max buy ${float(c['max_cogs']):.2f}")
     for c in cands:
         d = matched[c["asin"]]["deal"]
         landed = (Decimal(str(d["price"])) * (1 + TAX)).quantize(ls.CENT)
