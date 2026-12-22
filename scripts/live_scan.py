@@ -48,7 +48,8 @@ STARTER = settings.scan_mode.lower() == "starter"
 # unlock with sales). Eligibility, live Buy Box, 3+ live FBA sellers, PL and stability checks are unchanged.
 cfg    = (ScoringConfig(version="live-scan-starter", min_profit_today=Decimal("3.00"), min_roi_today=Decimal("0.15"),
                         min_profit_stressed=Decimal("1.50"), min_roi_stressed=Decimal("0.10"),
-                        min_price=Decimal("12.00"), min_monthly_sold=30)
+                        min_price=Decimal("12.00"), min_monthly_sold=20,
+                        max_competitive_fba=20)
           if STARTER else ScoringConfig(version="live-scan-v3"))
 scorer = Scorer(cfg)
 CENT   = Decimal("0.01")
@@ -121,14 +122,14 @@ SELLER_CACHE     = REPO / "digests" / "seller_cache.json"
 I_AMAZON, I_NEW, I_SALES, I_COUNT_NEW, I_BUY_BOX = 0, 1, 3, 11, 18
 
 # Server-side Product Finder filters — junk never reaches the scoring stage
-PF_MAX_RANK          = 150_000
+PF_MAX_RANK          = 250_000 if STARTER else 150_000
 PF_MIN_FBA_OFFERS    = 3     # 3+ FBA sellers live right now
 PF_MIN_BB_WINNERS_90 = 2 if STARTER else 3     # 3+ different sellers won the Buy Box in 90 days
-MAX_TOP_SELLER_SHARE = 0.80
-MIN_LISTING_AGE_DAYS = 365   # brand-new listings with odd branding get pulled; avoid
+MAX_TOP_SELLER_SHARE = 0.85 if STARTER else 0.80
+MIN_LISTING_AGE_DAYS = 180 if STARTER else 365   # brand-new listings with odd branding get pulled; avoid
 FLAT_PRICE_PCT       = 2.0   # Buy Box that never moves (<2% 90d range) + few winners = private label
 SMALL_SELLER_RATINGS = 50    # lifetime ratings below this = newer seller (brand foundation)
-MIN_MY_UNITS_30D     = 3 if STARTER else 5     # your estimated sales/month after sharing the Buy Box  # one seller holding >80% of the Buy Box = PL / brand-controlled
+MIN_MY_UNITS_30D     = 2 if STARTER else 5     # your estimated sales/month after sharing the Buy Box  # one seller holding >80% of the Buy Box = PL / brand-controlled
 
 BRANDS_PER_QUERY = 15  # retail brands per Product Finder call
 MIN_LIVE_FBA     = 3   # live FBA sellers (excluding Amazon + brand-named sellers) — SAS flags PL below 3
