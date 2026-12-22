@@ -68,3 +68,30 @@ def find_offers(api_key: str, query: str, amazon_title: str, brand: str,
         })
     offers.sort(key=lambda o: o["price"])
     return {"error": None, "offers": offers[:5]}
+
+
+def deals(api_key: str, query: str, max_price: float = 40.0, on_sale: bool = True,
+          timeout: float = 30) -> dict:
+    """Store deals for a brand/keyword (reverse sourcing): retail sources only, cheapest first."""
+    params = {"engine": "google_shopping", "q": query, "gl": "us", "hl": "en", "sort_by": 1,
+              "max_price": max_price, "api_key": api_key}
+    if on_sale:
+        params["on_sale"] = "true"
+    try:
+        data = httpx.get(SERPAPI_URL, params=params, timeout=timeout).json()
+    except Exception as exc:
+        return {"error": f"{type(exc).__name__}: {exc}"[:200], "offers": []}
+    if data.get("error"):
+        return {"error": str(data["error"])[:200], "offers": []}
+    out = []
+    for r in data.get("shopping_results") or []:
+        src, price, title = (r.get("source") or "").strip(), r.get("extracted_price"), r.get("title") or ""
+        if not isinstance(price, (int, float)) or price < 3:
+            continue
+        if any(x in src.lower() for x in _EXCLUDED_SOURCES) or _USED_RE.search(title) or r.get("second_hand_condition"):
+            continue
+        out.append({"store": src, "price": float(price), "title": title[:150],
+                    "link": r.get("product_link") or r.get("link") or "",
+                    "free_shipping": "free" in (r.get("delivery") or "").lower(),
+                    "old_price": r.get("extracted_old_price")})
+    return {"error": None, "offers": out}

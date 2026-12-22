@@ -93,3 +93,31 @@ def store_links(brand: str, title: str, model: str = "", upc: str = "") -> dict[
     if upc:
         links["Google (exact UPC)"] = f"https://www.google.com/search?q={quote_plus(upc)}"
     return links
+
+
+def search_catalog(settings, keywords: str, brand: str = "", page_size: int = 5) -> list[dict]:
+    """Keyword search of Amazon's catalog (2022-04-01 searchCatalogItems). Free; 2 req/s."""
+    params = {"keywords": keywords[:200], "marketplaceIds": settings.sp_api_marketplace_id,
+              "includedData": "summaries,identifiers", "pageSize": page_size}
+    if brand:
+        params["brandNames"] = brand
+    for attempt in range(3):
+        try:
+            resp = httpx.get(f"{SP_API_HOST}/catalog/2022-04-01/items", params=params, timeout=30,
+                             headers={"x-amz-access-token": _access_token(settings)})
+            if resp.status_code == 429:
+                time.sleep(2 * (attempt + 1))
+                continue
+            resp.raise_for_status()
+            break
+        except Exception:
+            return []
+    else:
+        return []
+    out = []
+    for item in resp.json().get("items") or []:
+        summ = next(iter(item.get("summaries") or []), {})
+        out.append({"asin": item.get("asin"), "brand": summ.get("brand") or "",
+                    "title": summ.get("itemName") or "", "package_quantity": summ.get("packageQuantity")})
+    time.sleep(0.55)
+    return out
