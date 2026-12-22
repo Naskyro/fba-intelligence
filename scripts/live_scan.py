@@ -35,6 +35,7 @@ from app.core.scoring.fee_card import LARGE_STANDARD
 from app.providers.seller_amp.links import build_sas_url
 from app.providers.sourcing.google_shopping import find_offers
 from app.providers.amazon_sp.catalog import _short_query
+from app.core.persist import load_json, save_json
 from app.core.sourcing.ip_risk import is_ip_risk_brand, offer_count_cliff
 from app.core.sourcing.retail_brands import STORE_BRANDS, all_retail_brands, brand_group
 from app.providers.amazon_sp.eligibility import EligibilityStatus, check_eligibility
@@ -362,7 +363,7 @@ def _verify_product(prod: dict, cat_slug: str) -> dict | None:
 
 def _load_seller_cache() -> dict:
     try:
-        return json.loads(SELLER_CACHE.read_text())
+        return load_json(SELLER_CACHE, {})
     except Exception:
         return {}
 
@@ -414,7 +415,7 @@ def _check_live_offers(client, candidates: list[dict], ledger) -> None:
             print(f"  seller lookup skipped: {exc}")
             break
     SELLER_CACHE.parent.mkdir(exist_ok=True)
-    SELLER_CACHE.write_text(json.dumps(cache))
+    save_json(SELLER_CACHE, cache)
 
     for c in candidates:
         if "_live_fba" not in c:
@@ -457,7 +458,7 @@ def _is_multipack(title: str, items=None, pkg=None) -> bool:
 
 def _load_brand_stats() -> dict:
     try:
-        return json.loads(BRAND_STATS.read_text())
+        return load_json(BRAND_STATS, {})
     except Exception:
         return {}
 
@@ -487,7 +488,7 @@ def _record_brand_stats(catalog: dict, eligibility: dict) -> dict:
             if url and not v["approval_url"]:
                 v["approval_url"] = url
     BRAND_STATS.parent.mkdir(exist_ok=True)
-    BRAND_STATS.write_text(json.dumps(stats, indent=1))
+    save_json(BRAND_STATS, stats)
     return stats
 
 
@@ -626,7 +627,7 @@ def _brand_foundation(client, ledger, max_listings: int = 6, max_storefronts: in
     discovery prioritises them. Keepa cost ~200 tokens; SP-API calls are free."""
     stats = _load_brand_stats()
     try:
-        done = json.loads(STOREFRONT_CACHE.read_text())
+        done = load_json(STOREFRONT_CACHE, {})
     except Exception:
         done = {}
     now = time.time()
@@ -681,7 +682,7 @@ def _brand_foundation(client, ledger, max_listings: int = 6, max_storefronts: in
         except Exception as exc:
             print(f"    storefront {sid} skipped: {exc}")
     STOREFRONT_CACHE.parent.mkdir(exist_ok=True)
-    STOREFRONT_CACHE.write_text(json.dumps(done))
+    save_json(STOREFRONT_CACHE, done)
     store_asins = list(dict.fromkeys(store_asins))
     if not store_asins:
         return
@@ -711,7 +712,7 @@ def _eligibility_map(asins: list[str]) -> dict:
     from app.providers.amazon_sp.eligibility import EligibilityResult
 
     try:
-        cache = json.loads(ELIG_CACHE.read_text())
+        cache = load_json(ELIG_CACHE, {})
     except Exception:
         cache = {}
     now = time.time()
@@ -730,7 +731,7 @@ def _eligibility_map(asins: list[str]) -> dict:
         if checked % 100 == 0:
             print(f"  ...{checked} checked")
     ELIG_CACHE.parent.mkdir(exist_ok=True)
-    ELIG_CACHE.write_text(json.dumps(cache))
+    save_json(ELIG_CACHE, cache)
     return out
 
 

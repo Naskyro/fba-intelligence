@@ -32,11 +32,44 @@ S = ls.settings
 TAX = Decimal(str(S.sales_tax_rate))
 
 
+# Category keyword searches for the Games approval (no brand filter)
+GAME_QUERIES = ["board game", "family card game", "jigsaw puzzle 1000 piece", "party game adults", "strategy board game"]
+_WORD_RE = __import__("re").compile(r"[a-z0-9]+")
+_STOP = {"the", "and", "for", "with", "of", "a", "an", "in", "to", "by", "new", "pack", "set"}
+
+
+def _norm_brand(b: str) -> str:
+    b = "".join(_WORD_RE.findall((b or "").lower()))
+    return b[:-1] if b.endswith("s") else b
+
+
+def _brand_ok(want: str, amazon_brand: str, amazon_title: str) -> bool:
+    if not want:
+        return True
+    w, ab = _norm_brand(want), _norm_brand(amazon_brand)
+    return bool(ab) and (w in ab or ab in w) or w in _norm_brand(amazon_title)
+
+
+def _overlap(a: str, b: str) -> float:
+    wa = {w for w in _WORD_RE.findall(a.lower()) if w not in _STOP and len(w) > 1}
+    wb = {w for w in _WORD_RE.findall(b.lower()) if w not in _STOP and len(w) > 1}
+    return len(wa & wb) / max(1, min(len(wa), len(wb)))
+
+
+def _same_product(deal: dict, item: dict) -> bool:
+    """Brand matches (fuzzy), sizes on the Amazon listing appear in the deal, enough shared words."""
+    if not _brand_ok(deal["query_brand"], item["brand"], item["title"]):
+        return False
+    if not _matches(item["title"], "", deal["title"]):
+        return False
+    return _overlap(deal["title"], item["title"]) >= (0.6 if not deal["query_brand"] else 0.4)
+
+
 def _queries(n: int) -> list[str]:
     stats = ls._load_brand_stats()
     open_b = sorted((b for b, v in stats.items() if v.get("eligible", 0) > 0), key=lambda b: -stats[b]["eligible"])
     seen, out = set(), []
-    for b in open_b + ls.STORE_BRANDS:
+    for b in open_b[:max(5, n // 2)] + GAME_QUERIES + ls.STORE_BRANDS:
         if b.lower() not in seen and b.lower() not in ("generic", "walmart", "walmart inc."):
             seen.add(b.lower())
             out.append(b)
@@ -56,7 +89,7 @@ def run(n_queries: int = 15, keepa_budget: int = 300) -> list[dict]:
             print(f"  {q}: {res['error']}")
             continue
         for d in res["offers"]:
-            d["query_brand"] = q
+            d["query_brand"] = "" if q in GAME_QUERIES else q
         store_deals += res["offers"]
         print(f"  {q:<28} {len(res['offers']):>3} deals")
     print(f"[1] {len(store_deals)} store deals")
@@ -66,9 +99,8 @@ def run(n_queries: int = 15, keepa_budget: int = 300) -> list[dict]:
     for d in store_deals:
         if ls._is_multipack(d["title"]):
             continue
-        for item in search_catalog(S, d["title"], brand=d["query_brand"]):
-            if item["asin"] and _matches(item["title"], d["query_brand"], d["title"]) \
-                    and _matches(d["title"], d["query_brand"], item["title"]):
+        for item in search_catalog(S, d["title"]):
+            if item["asin"] and _same_product(d, item):
                 prev = matched.get(item["asin"])
                 if not prev or d["price"] < prev["deal"]["price"]:
                     matched[item["asin"]] = {"deal": d, "catalog": item}
@@ -139,7 +171,7 @@ def run(n_queries: int = 15, keepa_budget: int = 300) -> list[dict]:
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--queries", type=int, default=15, help="SerpApi deal searches (1 credit each)")
+    ap.add_argument("--queries", type=int, default=20, help="SerpApi deal searches (1 credit each)")
     ap.add_argument("--keepa-budget", type=int, default=300)
     a = ap.parse_args()
     run(a.queries, a.keepa_budget)
