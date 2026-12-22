@@ -24,3 +24,14 @@ def test_find_offers_filters_and_sorts(monkeypatch):
 def test_error_passthrough(monkeypatch):
     monkeypatch.setattr(gs.httpx, "get", lambda *a, **k: _Resp({"error": "Invalid API key"}))
     assert gs.find_offers("k", "q", "t", "b")["error"] == "Invalid API key"
+
+
+def test_max_price_sent_as_integer(monkeypatch):
+    seen = {}
+    def fake_get(url, params=None, timeout=None):
+        seen.update(params); return _Resp({"shopping_results": []})
+    monkeypatch.setattr(gs.httpx, "get", fake_get)
+    gs.find_offers("k", "q", "t", "b", max_price=7.43)
+    assert seen["max_price"] == 8 and isinstance(seen["max_price"], int)
+    gs.deals("k", "q", max_price=35.0)
+    assert seen["max_price"] == 35 and isinstance(seen["max_price"], int)

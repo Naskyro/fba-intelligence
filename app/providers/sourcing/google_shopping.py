@@ -8,6 +8,7 @@ prices only; tax is added by the caller, shipping is only known when `delivery` 
 """
 from __future__ import annotations
 
+import math
 import re
 
 import httpx
@@ -40,7 +41,7 @@ def find_offers(api_key: str, query: str, amazon_title: str, brand: str,
     params = {"engine": "google_shopping", "q": query, "gl": "us", "hl": "en",
               "sort_by": 1, "api_key": api_key}
     if max_price:
-        params["max_price"] = round(max_price, 2)
+        params["max_price"] = max(1, math.ceil(max_price))   # SerpApi requires a positive integer
     try:
         resp = httpx.get(SERPAPI_URL, params=params, timeout=timeout)
         data = resp.json()
@@ -74,7 +75,7 @@ def deals(api_key: str, query: str, max_price: float = 40.0, on_sale: bool = Tru
           timeout: float = 30) -> dict:
     """Store deals for a brand/keyword (reverse sourcing): retail sources only, cheapest first."""
     params = {"engine": "google_shopping", "q": query, "gl": "us", "hl": "en", "sort_by": 1,
-              "max_price": max_price, "api_key": api_key}
+              "max_price": max(1, math.ceil(max_price)), "api_key": api_key}
     if on_sale:
         params["on_sale"] = "true"
     try:
