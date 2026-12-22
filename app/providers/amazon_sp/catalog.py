@@ -6,7 +6,7 @@ learn which brands are gated for this account before any Keepa spend.
 from __future__ import annotations
 
 import time
-from urllib.parse import quote_plus
+from urllib.parse import quote, quote_plus
 
 import httpx
 
@@ -55,20 +55,41 @@ def catalog_lookup(settings, asins: list[str]) -> dict[str, dict]:
     return out
 
 
-def store_links(brand: str, title: str, model: str = "", upc: str = "") -> dict[str, str]:
-    """Search links for the stores where retail arbitrage inventory actually comes from.
+_STOP = {"for", "with", "and", "the", "of", "in", "to", "a", "an", "by", "pack", "count", "ct", "-", "|", "&"}
 
-    Searching by UPC or model number finds the exact item; brand + short title is the fallback.
-    These are search pages only — in-store price and stock still need checking.
+
+def _short_query(brand: str, title: str, n: int = 6) -> str:
+    """Brand + first few meaningful title words — what store search boxes match best."""
+    words = []
+    for w in (title or "").replace(",", " ").replace("(", " ").replace(")", " ").split():
+        lw = w.lower().strip(".:;")
+        if lw in _STOP or lw == (brand or "").lower():
+            continue
+        words.append(w.strip(".:;"))
+        if len(words) >= n:
+            break
+    return " ".join([brand] + words).strip() if brand else " ".join(words)
+
+
+def store_links(brand: str, title: str, model: str = "", upc: str = "") -> dict[str, str]:
+    """Search links for finding the item to buy.
+
+    Store sites (Walmart/Target/etc.) don't search well by UPC, so they get brand + short
+    title. Google Shopping compares prices across stores at once and is listed first;
+    the UPC search on Google finds exact-match listings anywhere. These are searches,
+    not confirmed prices — in-store/online price and stock must still be checked.
     """
-    words = " ".join((title or "").replace(",", " ").split()[:8])
-    q = upc or (f"{brand} {model}".strip() if model else f"{brand} {words}".strip())
-    e = quote_plus(q)
-    return {
+    q = _short_query(brand, title)
+    e, sp = quote_plus(q), quote(q)
+    links = {
+        "Google Shopping (all stores)": f"https://www.google.com/search?tbm=shop&q={e}",
         "Walmart": f"https://www.walmart.com/search?q={e}",
         "Target": f"https://www.target.com/s?searchTerm={e}",
-        "Home Depot": f"https://www.homedepot.com/s/{e}",
+        "Home Depot": f"https://www.homedepot.com/s/{sp}",
         "Lowe's": f"https://www.lowes.com/search?searchTerm={e}",
         "Walgreens": f"https://www.walgreens.com/search/results.jsp?Ntt={e}",
-        "Google Shopping": f"https://www.google.com/search?tbm=shop&q={e}",
+        "CVS": f"https://www.cvs.com/search?searchTerm={e}",
     }
+    if upc:
+        links["Google (exact UPC)"] = f"https://www.google.com/search?q={quote_plus(upc)}"
+    return links

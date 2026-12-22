@@ -15,6 +15,7 @@ st.markdown("## 🏆 Top RA Candidates")
 st.caption("Automatically ranked by profit potential. No manual input needed.")
 
 from app.providers.seller_amp.links import build_sas_url
+from app.providers.amazon_sp.catalog import store_links
 
 REPO    = Path(__file__).resolve().parents[3]
 DIGESTS = REPO / "digests"
@@ -223,8 +224,9 @@ for rank, row in enumerate(rows, 1):
         st.markdown(f"""
 | | |
 |---|---|
-| **Find it at** | {row['source_hint']} |
-| **Buy it for** | **${float(row['target_buy']):.2f} or less** |
+| **Where to look** | {row['source_hint']} — use the search links below |
+| **Most you can pay** | **${float(row['max_cogs']):.2f}** incl. tax (break-even for our profit rules — *not* a price we found) |
+| **Aim to pay** | **${float(row['target_buy']):.2f} or less** (15% safety cushion) |
 | **Sell it at** | **${float(row['P']):.2f}** (current Amazon Buy Box) |
 | **Your profit** | **${float(row['profit']):.2f} per unit** |
 | **ROI** | **{row['roi']}%** |
@@ -281,12 +283,12 @@ for rank, row in enumerate(rows, 1):
         )
         st.caption("Opens Seller Amp pre-filled. Shows eligibility (green = you can sell it), live fees, and profit.")
 
-        links = row["raw"].get("store_links") or {}
+        upc = row["raw"].get("upc") or ""
+        links = store_links(row["raw"].get("brand") or "", row["raw"].get("title") or row["title"],
+                            row["raw"].get("model") or "", upc)
         if links:
-            upc = row["raw"].get("upc") or ""
-            model = row["raw"].get("model") or ""
-            ident = f"UPC `{upc}`" if upc else (f"Model `{model}`" if model else "brand + title")
-            st.markdown(f"**Find it in stores** — searching by {ident}. Check the item and count match the Amazon listing.")
+            st.markdown("**Find a seller** — the tool has *not* checked store prices. Search below; only buy if the "
+                        "shelf price + tax is at or under the max above and the item/size/count match the Amazon listing exactly.")
             st.markdown(" &nbsp;·&nbsp; ".join(f"[{name}]({url})" for name, url in links.items()))
 
 st.divider()
