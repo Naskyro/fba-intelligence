@@ -80,6 +80,15 @@ def _load_candidates() -> tuple[list[dict], str]:
 
 candidates, scan_id = _load_candidates()
 
+# Only show listings with a confirmed store offer at or under the max buy price
+_checked = any(r.get("source_checked") for r in candidates)
+candidates = [r for r in candidates if r.get("source_found")]
+if not candidates:
+    st.warning("No confirmed listings in the latest scan — no store was found selling a candidate "
+               "at or under its max buy price." if _checked else
+               "The latest scan didn't run store-price lookups (SERPAPI_KEY missing), so nothing is confirmed.")
+    st.stop()
+
 if not candidates:
     st.warning("No candidates yet. The daily scan runs every morning at 8AM UTC and will populate this page automatically.")
     st.info("To run a scan right now, go to Railway → fba-intelligence → Console and run:\n\n`python scripts/railway_daily.py`")
