@@ -1,177 +1,155 @@
-"""Shared UI helpers — inject once per page via apply_theme()."""
+"""Shared UI helpers — soft pastel theme. Inject once per page via apply_theme()."""
 from __future__ import annotations
 import streamlit as st
 
+# Palette (use these in page HTML instead of hard-coded hex values)
+INK = "#2e2a36"        # main text
+MUTED = "#8a8197"      # secondary text
+CARD = "#ffffff"
+LINE = "#efe6f7"       # soft borders
+PEACH = "#ff8a3d"      # primary accent
+LAVENDER = "#8b6cff"
+MINT = "#1f9d61"
+BUTTER = "#c98a00"
+ROSE = "#e0525b"
+SKY = "#2f7fc1"
 
 THEME_CSS = """
 <style>
-/* ── Google Font ── */
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800&display=swap');
 
-/* ── Global reset ── */
-html, body, [class*="css"] {
-    font-family: 'Inter', sans-serif;
+html, body, [class*="css"], .stMarkdown, button, input, textarea, select {
+    font-family: 'Nunito', sans-serif !important;
 }
-
-/* ── App background ── */
 .stApp {
-    background: #0f1117;
-    color: #e8eaf0;
+    background: radial-gradient(1200px 600px at 100% -10%, #ffe9d9 0%, rgba(255,233,217,0) 60%),
+                radial-gradient(900px 500px at -10% 10%, #efe7ff 0%, rgba(239,231,255,0) 55%),
+                #fffaf4;
+    color: #2e2a36;
 }
+.block-container { padding-top: 1.6rem !important; max-width: 1180px; }
 
-/* ── Sidebar ── */
+/* Sidebar */
 [data-testid="stSidebar"] {
-    background: #161b25 !important;
-    border-right: 1px solid #252d3d;
+    background: #fbf7ff !important;
+    border-right: 1px solid #efe6f7;
 }
-[data-testid="stSidebar"] .stMarkdown p,
-[data-testid="stSidebar"] label,
-[data-testid="stSidebar"] span {
-    color: #9ba3b2 !important;
-}
-[data-testid="stSidebarNav"] a {
-    color: #c8cdd8 !important;
-    border-radius: 8px;
-    padding: 6px 12px;
-    transition: background 0.15s;
-}
-[data-testid="stSidebarNav"] a:hover {
-    background: #252d3d !important;
-    color: #FF9900 !important;
-}
-
-/* ── Main header ── */
-h1 {
-    font-size: 1.9rem !important;
-    font-weight: 700 !important;
-    color: #ffffff !important;
-    letter-spacing: -0.5px;
-    margin-bottom: 2px !important;
-}
-h2 {
-    font-size: 1.3rem !important;
-    font-weight: 600 !important;
-    color: #d0d6e0 !important;
-}
-h3 {
-    font-size: 1.1rem !important;
-    font-weight: 600 !important;
-    color: #c0c8d4 !important;
-}
-
-/* ── Metric cards ── */
-[data-testid="stMetric"] {
-    background: #161b25;
-    border: 1px solid #252d3d;
-    border-radius: 12px;
-    padding: 16px 20px !important;
-}
-[data-testid="stMetricLabel"] {
-    color: #7a8494 !important;
-    font-size: 0.75rem !important;
-    font-weight: 500 !important;
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-}
-[data-testid="stMetricValue"] {
-    color: #ffffff !important;
-    font-size: 1.5rem !important;
-    font-weight: 700 !important;
-}
-[data-testid="stMetricDelta"] {
-    font-size: 0.8rem !important;
-}
-
-/* ── Expander (candidate cards) ── */
-[data-testid="stExpander"] {
-    background: #161b25 !important;
-    border: 1px solid #252d3d !important;
+[data-testid="stSidebarNav"] a, [data-testid="stSidebarNavLink"] {
     border-radius: 12px !important;
+    padding: 6px 12px !important;
+    color: #4a4458 !important;
+    font-weight: 600;
+}
+[data-testid="stSidebarNav"] a:hover, [data-testid="stSidebarNavLink"]:hover {
+    background: #ffeadb !important;
+    color: #ff8a3d !important;
+}
+[data-testid="stSidebarNavLink"][aria-current="page"] {
+    background: linear-gradient(90deg, #ffe3cf, #f1e9ff) !important;
+    color: #2e2a36 !important;
+}
+[data-testid="stNavSectionHeader"] {
+    color: #a397b3 !important;
+    font-weight: 800 !important;
+    letter-spacing: .6px;
+    text-transform: uppercase;
+    font-size: .72rem !important;
+}
+
+/* Headings */
+h1 { font-size: 2rem !important; font-weight: 800 !important; color: #2e2a36 !important; letter-spacing: -.4px; }
+h2 { font-size: 1.45rem !important; font-weight: 800 !important; color: #2e2a36 !important; }
+h3 { font-size: 1.12rem !important; font-weight: 700 !important; color: #4a4458 !important; }
+h4 { color: #4a4458 !important; }
+
+/* Metric cards */
+[data-testid="stMetric"] {
+    background: #ffffff;
+    border: 1px solid #efe6f7;
+    border-radius: 18px;
+    padding: 16px 20px !important;
+    box-shadow: 0 6px 18px rgba(139,108,255,.07);
+}
+[data-testid="stMetricLabel"] { color: #8a8197 !important; font-weight: 700 !important; font-size: .78rem !important; }
+[data-testid="stMetricValue"] { color: #2e2a36 !important; font-weight: 800 !important; }
+
+/* Expanders / cards */
+[data-testid="stExpander"] {
+    background: #ffffff !important;
+    border: 1px solid #efe6f7 !important;
+    border-radius: 18px !important;
+    box-shadow: 0 4px 14px rgba(46,42,54,.05);
     margin-bottom: 10px !important;
 }
-[data-testid="stExpander"]:hover {
-    border-color: #FF9900 !important;
-}
-[data-testid="stExpanderToggleIcon"] { color: #FF9900 !important; }
+[data-testid="stExpander"]:hover { border-color: #ffc9a6 !important; }
+[data-testid="stExpander"] summary { font-weight: 700; }
 
-/* ── Buttons ── */
-.stButton > button {
-    background: #FF9900 !important;
-    color: #000000 !important;
-    border: none !important;
-    border-radius: 8px !important;
-    font-weight: 600 !important;
-    padding: 8px 20px !important;
-    transition: opacity 0.15s;
+/* Buttons */
+.stButton > button, .stDownloadButton > button, .stLinkButton > a {
+    border-radius: 999px !important;
+    font-weight: 700 !important;
+    border: 1px solid #efe6f7 !important;
+    background: #ffffff !important;
+    color: #4a4458 !important;
+    padding: 6px 16px !important;
+    transition: all .15s ease;
 }
-.stButton > button:hover { opacity: 0.85 !important; }
-
-/* ── Inputs & selects ── */
-.stTextInput input, .stNumberInput input, .stSelectbox select,
-[data-testid="stTextInput"] input {
-    background: #1e2535 !important;
-    border: 1px solid #2e3a50 !important;
-    border-radius: 8px !important;
-    color: #e8eaf0 !important;
+.stButton > button:hover, .stDownloadButton > button:hover, .stLinkButton > a:hover {
+    border-color: #ff8a3d !important; color: #ff8a3d !important; transform: translateY(-1px);
 }
-.stTextInput input:focus, .stNumberInput input:focus {
-    border-color: #FF9900 !important;
-    box-shadow: 0 0 0 2px rgba(255,153,0,0.15) !important;
+.stButton > button[kind="primary"], .stLinkButton > a[kind="primary"],
+.stButton > button[data-testid="stBaseButton-primary"], .stLinkButton > a[data-testid="stBaseLinkButton-primary"] {
+    background: linear-gradient(135deg, #ff9a52, #ff7a3d) !important;
+    color: #ffffff !important; border: none !important;
+    box-shadow: 0 4px 12px rgba(255,122,61,.28);
 }
 
-/* ── Tables / dataframes ── */
-[data-testid="stDataFrame"] {
-    border: 1px solid #252d3d;
-    border-radius: 10px;
-    overflow: hidden;
+/* Inputs */
+.stTextInput input, .stNumberInput input, [data-baseweb="select"] > div, .stTextArea textarea {
+    border-radius: 12px !important;
+    border-color: #e6dcf2 !important;
+    background: #ffffff !important;
 }
 
-/* ── Divider ── */
-hr { border-color: #252d3d !important; }
+/* Tables */
+[data-testid="stDataFrame"] { border: 1px solid #efe6f7; border-radius: 14px; overflow: hidden; }
 
-/* ── Info / warning / success boxes ── */
-[data-testid="stAlert"] {
-    border-radius: 10px !important;
-    border: none !important;
-}
-.stInfo    { background: #0d2137 !important; color: #7ec8f4 !important; }
-.stWarning { background: #231a06 !important; color: #f4c76a !important; }
-.stSuccess { background: #072116 !important; color: #5fe0a0 !important; }
-.stError   { background: #210d0d !important; color: #f47c7c !important; }
+/* Alerts */
+[data-testid="stAlert"] { border-radius: 16px !important; border: none !important; }
 
-/* ── Caption / small text ── */
-.stCaption, [data-testid="stCaptionContainer"] {
-    color: #5a6478 !important;
-    font-size: 0.78rem !important;
-}
+/* Tabs */
+.stTabs [data-baseweb="tab"] { border-radius: 12px 12px 0 0; font-weight: 700; }
+.stTabs [aria-selected="true"] { color: #ff8a3d !important; }
 
-/* ── Code blocks ── */
-code {
-    background: #1e2535 !important;
-    color: #FF9900 !important;
-    border-radius: 4px;
-    padding: 2px 6px;
-}
+/* Misc */
+hr { border-color: #efe6f7 !important; }
+code { background: #f5efff !important; color: #6b4fe0 !important; border-radius: 6px; padding: 1px 6px; }
+.stCaption, [data-testid="stCaptionContainer"] { color: #8a8197 !important; }
+[data-testid="stProgressBar"] > div > div { background: linear-gradient(90deg, #ff9a52, #8b6cff) !important; }
 
-/* ── Tabs ── */
-.stTabs [data-baseweb="tab"] {
-    color: #7a8494 !important;
-    border-radius: 8px 8px 0 0;
+/* Home tiles (st.page_link) */
+[data-testid="stPageLink"] a {
+    background: #ffffff;
+    border: 1px solid #efe6f7;
+    border-radius: 20px;
+    padding: 18px 18px !important;
+    box-shadow: 0 6px 18px rgba(139,108,255,.08);
+    transition: all .15s ease;
+    min-height: 64px;
 }
-.stTabs [aria-selected="true"] {
-    color: #FF9900 !important;
-    border-bottom: 2px solid #FF9900 !important;
+[data-testid="stPageLink"] a:hover {
+    border-color: #ffb88a; transform: translateY(-2px);
+    box-shadow: 0 10px 22px rgba(255,138,61,.16);
 }
-
-/* ── Progress bar ── */
-[data-testid="stProgressBar"] > div > div {
-    background: #FF9900 !important;
+[data-testid="stPageLink"] p { font-weight: 800 !important; font-size: 1.02rem !important; color: #2e2a36 !important; }
+.fba-tile-desc { color: #8a8197; font-size: .82rem; margin: -6px 4px 14px 6px; }
+.fba-hero {
+    background: linear-gradient(135deg, #fff1e6 0%, #f3ecff 100%);
+    border: 1px solid #efe6f7; border-radius: 24px; padding: 22px 26px; margin-bottom: 18px;
 }
-
-/* ── Top page padding ── */
-.block-container {
-    padding-top: 1.5rem !important;
-    max-width: 1200px;
+.fba-pill {
+    display: inline-block; border-radius: 999px; padding: 2px 10px; font-size: .76rem; font-weight: 700;
+    margin-right: 6px;
 }
 </style>
 """
@@ -191,17 +169,14 @@ def page_header(title: str, subtitle: str = "") -> None:
     st.markdown('<hr style="margin:4px 0 18px 0">', unsafe_allow_html=True)
 
 
+def pill(text: str, color: str = PEACH) -> str:
+    return f'<span class="fba-pill" style="background:{color}1f;color:{color};">{text}</span>'
+
+
 def status_badge(label: str, ok: bool, ok_text: str = "OK", bad_text: str = "Error") -> str:
-    color = "#5fe0a0" if ok else "#f47c7c"
-    text  = ok_text if ok else bad_text
-    return (
-        f'<span style="background:{color}22;color:{color};border:1px solid {color}44;'
-        f'border-radius:6px;padding:2px 10px;font-size:0.78rem;font-weight:600;">'
-        f'{label}: {text}</span>'
-    )
+    return pill(f"{label}: {ok_text if ok else bad_text}", MINT if ok else ROSE)
 
 
 def candidate_rank_badge(rank: int) -> str:
-    colors = {1: "#FFD700", 2: "#C0C0C0", 3: "#CD7F32"}
-    color = colors.get(rank, "#FF9900")
-    return f'<span style="color:{color};font-weight:700;font-size:1rem;">#{rank}</span>'
+    colors = {1: "#e3a400", 2: "#9a9aa6", 3: "#b86b2a"}
+    return f'<span style="color:{colors.get(rank, PEACH)};font-weight:800;font-size:1rem;">#{rank}</span>'

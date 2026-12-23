@@ -123,7 +123,7 @@ else:
                     key=lambda kv: (kv[1]["verdict"] != "gated", -kv[1].get("gated", 0)))
     for name, v in to_try:
         a, b, c, d, e, f = st.columns([3, 1.1, 1.1, 1.1, 1.3, 1])
-        a.markdown(f"**{name}**  \n<span style='color:#7a8494'>{v['gated']}/{v['checked']} top listings gated "
+        a.markdown(f"**{name}**  \n<span style='color:#8a8197'>{v['gated']}/{v['checked']} top listings gated "
                    f"({v['verdict']}) · {v.get('reason', '')[:70]}</span>", unsafe_allow_html=True)
         b.link_button("Apply ↗", _new_condition(v["approval_url"]), type="primary")
         if v.get("sample_asin"):
@@ -150,7 +150,7 @@ if tcode:
     for b in tcode:
         v = stats[b]
         a1, b1, c1_, d1 = st.columns([3, 1.1, 1.1, 1.3])
-        a1.markdown(f"**{b}**  ·  <span style='color:#7a8494'>{v.get('gated', 0)} products</span>", unsafe_allow_html=True)
+        a1.markdown(f"**{b}**  ·  <span style='color:#8a8197'>{v.get('gated', 0)} products</span>", unsafe_allow_html=True)
         b1.link_button("Apply ↗", _new_condition(v["approval_url"]), type="primary")
         if c1_.button("Approved", key=f"tok_{b}"):
             _mark(b, "approved"); st.rerun()
@@ -172,11 +172,11 @@ if not queue:
 
 for brand, v in queue[:60]:
     lk, n = _likelihood(v)
-    color = {"High": "#5fe0a0", "Medium": "#f4c76a"}.get(lk, "#7a8494")
+    color = {"High": "#1f9d61", "Medium": "#c98a00"}.get(lk, "#8a8197")
     asin = _asin(v["approval_url"])
     a, b, c, d, t, e, f = st.columns([3, 1.1, 1.1, 1.1, 1.3, 1.3, 1])
     a.markdown(f"**{brand}**  \n<span style='color:{color}'>{'⭐ auto-ungate list · ' if v.get('source') == 'auto-ungate list' else ''}{lk} odds · {n} small sellers</span> · "
-               f"<span style='color:#7a8494'>{v['gated']} products blocked</span>", unsafe_allow_html=True)
+               f"<span style='color:#8a8197'>{v['gated']} products blocked</span>", unsafe_allow_html=True)
     b.link_button("Apply ↗", _new_condition(v["approval_url"]), type="primary")
     if asin:
         c.link_button("Listing ↗", f"https://www.amazon.com/dp/{asin}")

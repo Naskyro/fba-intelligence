@@ -184,7 +184,7 @@ for rank, row in enumerate(rows, 1):
 
         # Gating risk badge — show prominently before anything else
         gating = row.get("gating_risk", "UNKNOWN")
-        gating_color = {"LOW": "#5fe0a0", "MEDIUM": "#f4c76a", "HIGH": "#f47c7c", "UNKNOWN": "#9ba3b2"}.get(gating, "#9ba3b2")
+        gating_color = {"LOW": "#1f9d61", "MEDIUM": "#c98a00", "HIGH": "#e0525b", "UNKNOWN": "#6f6880"}.get(gating, "#6f6880")
         gating_msg = {
             "LOW":     "LOW GATING RISK — 3+ FBA sellers means the listing is open. Verify in Seller Amp.",
             "MEDIUM":  "MEDIUM GATING RISK — Only 2 FBA sellers. Check eligibility in Seller Amp before sourcing.",
@@ -193,9 +193,9 @@ for rank, row in enumerate(rows, 1):
         }.get(gating, "")
         elig = row["raw"].get("eligibility")
         if elig == "ELIGIBLE":
-            gating_color, gating_msg = "#5fe0a0", "ELIGIBLE on your account (confirmed by Amazon SP-API)."
+            gating_color, gating_msg = "#1f9d61", "ELIGIBLE on your account (confirmed by Amazon SP-API)."
         elif elig == "ERROR":
-            gating_color, gating_msg = "#f4c76a", "Amazon eligibility check failed — verify in Seller Amp."
+            gating_color, gating_msg = "#c98a00", "Amazon eligibility check failed — verify in Seller Amp."
         st.markdown(
             f'<div style="background:{gating_color}22;border:1px solid {gating_color}55;border-radius:8px;'
             f'padding:10px 14px;margin-bottom:12px;color:{gating_color};font-weight:600;">'
@@ -209,10 +209,10 @@ for rank, row in enumerate(rows, 1):
             trend_txt = f"{trend:+d}% vs 90d avg" if trend is not None else "n/a"
             names = ", ".join(raw.get("bb_seller_names") or []) or "not looked up"
             st.markdown(
-                f'<div style="background:#161b25;border:1px solid #252d3d;border-radius:8px;padding:10px 14px;margin-bottom:12px;">'
+                f'<div style="background:#ffffff;border:1px solid #efe6f7;border-radius:8px;padding:10px 14px;margin-bottom:12px;">'
                 f'<b>Buy Box ownership (90d)</b> &nbsp; {raw["bb_winners_90"]} sellers rotating &nbsp;|&nbsp; '
                 f'top seller {raw.get("top_seller_share")}% &nbsp;|&nbsp; Amazon {raw.get("amazon_bb_share")}% &nbsp;|&nbsp; '
-                f'offer count {trend_txt}<br><span style="color:#7a8494;font-size:0.8rem;">Winning sellers: {names}</span></div>',
+                f'offer count {trend_txt}<br><span style="color:#8a8197;font-size:0.8rem;">Winning sellers: {names}</span></div>',
                 unsafe_allow_html=True,
             )
         shelf = float(row["max_cogs"]) / (1 + SALES_TAX)
@@ -220,7 +220,7 @@ for rank, row in enumerate(rows, 1):
         tip = (f" &nbsp;|&nbsp; <b>List at ${float(sugg):.2f}</b> — mostly FBM sellers, FBA gets Buy Box priority"
                if sugg and float(sugg) > float(row["P"]) + 0.01 else "")
         st.markdown(
-            f'<div style="background:#161b25;border:1px solid #252d3d;border-radius:8px;padding:10px 14px;margin-bottom:12px;">'
+            f'<div style="background:#ffffff;border:1px solid #efe6f7;border-radius:8px;padding:10px 14px;margin-bottom:12px;">'
             f'<b>Max shelf price ${shelf:.2f}</b> before ~{SALES_TAX:.0%} sales tax (tax counts as cost){tip}</div>',
             unsafe_allow_html=True,
         )
@@ -251,11 +251,11 @@ for rank, row in enumerate(rows, 1):
         stab = row["raw"].get("price_stability_pct")
         avg90 = row["raw"].get("bb_avg_90")
         low90 = row["raw"].get("bb_low_90")
-        stab_color = "#5fe0a0" if stab and stab >= 85 else "#f4c76a" if stab and stab >= 70 else "#f47c7c"
+        stab_color = "#1f9d61" if stab and stab >= 85 else "#c98a00" if stab and stab >= 70 else "#e0525b"
         stab_label = "Stable" if stab and stab >= 85 else "Moderate" if stab and stab >= 70 else "Volatile"
 
         st.markdown(
-            f'<div style="background:#0d1f14;border:1px solid {stab_color}44;border-radius:8px;'
+            f'<div style="background:#e7f8ef;border:1px solid {stab_color}44;border-radius:8px;'
             f'padding:10px 14px;margin-bottom:12px;">'
             f'<span style="color:{stab_color};font-weight:700;">Price History ({stab_label})</span>'
             f'&nbsp;&nbsp;'
@@ -264,7 +264,7 @@ for rank, row in enumerate(rows, 1):
             f'90d low: <b>${float(low90):.2f}</b> &nbsp;|&nbsp; '
             f'Stability: <b style="color:{stab_color}">{stab}%</b>'
             f'</div>' if avg90 and low90 and stab else
-            '<div style="background:#1e1a0d;border:1px solid #f4c76a44;border-radius:8px;padding:10px 14px;margin-bottom:12px;color:#f4c76a;">No 90-day price history — price trend unknown</div>',
+            '<div style="background:#fff6e0;border:1px solid #c98a0044;border-radius:8px;padding:10px 14px;margin-bottom:12px;color:#c98a00;">No 90-day price history — price trend unknown</div>',
             unsafe_allow_html=True,
         )
 
@@ -285,7 +285,7 @@ for rank, row in enumerate(rows, 1):
         )
         st.markdown(
             f'<a href="{sas_url}" target="_blank" style="'
-            f'display:inline-block;padding:10px 22px;background:#FF9900;color:white;'
+            f'display:inline-block;padding:10px 22px;background:#ff8a3d;color:white;'
             f'border-radius:6px;text-decoration:none;font-weight:bold;font-size:15px;margin-top:8px;">'
             f'✓ Verify in Seller Amp</a>',
             unsafe_allow_html=True,
