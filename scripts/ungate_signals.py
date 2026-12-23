@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-logging.getLogger("sqlalchemy.engine").setLevel(logging.WARNING)
+logging.disable(logging.INFO)
 
 from scripts import live_scan as ls  # noqa: E402
 from app.providers.keepa.client import KeepaClient  # noqa: E402

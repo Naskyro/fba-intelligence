@@ -643,20 +643,26 @@ def _ungate_signals(client, ledger, max_brands: int = 15) -> None:
     if not asin_brand or ledger.available < len(asin_brand) * 10 + 150:
         return
     print(f"\n[UNGATE SIGNAL] checking small sellers on {len(asin_brand)} gated brands")
-    resp = _get_with_retry(client._request, "product",
-                           {"asin": ",".join(asin_brand), "domain": settings.keepa_domain, "stats": 1,
-                            "history": 0, "offers": 20, "only-live-offers": 1},
-                           estimated_cost=len(asin_brand) * 10)
+    asins = list(asin_brand)
+    products = []
+    for i in range(0, len(asins), 5):    # small batches: the rate limiter won't wait for 300 tokens at once
+        products += _get_with_retry(client._request, "product",
+                                    {"asin": ",".join(asins[i:i + 5]), "domain": settings.keepa_domain, "stats": 1,
+                                     "history": 0, "offers": 20, "only-live-offers": 1},
+                                    estimated_cost=len(asins[i:i + 5]) * 10).get("products") or []
     listing_sellers: dict[str, list[str]] = {}
-    for prod in resp.get("products") or []:
+    for prod in products:
         offers = prod.get("offers") or []
         listing_sellers[prod.get("asin")] = [offers[i].get("sellerId") for i in (prod.get("liveOffersOrder") or [])
                                              if i < len(offers) and not offers[i].get("isAmazon") and offers[i].get("sellerId")]
     all_sellers = list(dict.fromkeys(x for v in listing_sellers.values() for x in v))[:100]
     if not all_sellers or ledger.available < len(all_sellers) + 50:
         return
-    info = _get_with_retry(client._request, "seller", {"seller": ",".join(all_sellers), "domain": settings.keepa_domain},
-                           estimated_cost=len(all_sellers)).get("sellers") or {}
+    info = {}
+    for i in range(0, len(all_sellers), 20):
+        info.update(_get_with_retry(client._request, "seller",
+                                    {"seller": ",".join(all_sellers[i:i + 20]), "domain": settings.keepa_domain},
+                                    estimated_cost=len(all_sellers[i:i + 20])).get("sellers") or {})
 
     def lifetime(v):
         rc = (v or {}).get("currentRatingCount") or (v or {}).get("ratingCount")
