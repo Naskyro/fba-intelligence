@@ -43,8 +43,11 @@ def load_json(path: Path, default: Any) -> Any:
 
 def save_json(path: Path, obj: Any) -> None:
     text = json.dumps(obj, default=str)
-    path.parent.mkdir(exist_ok=True)
-    path.write_text(text)
+    try:
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(text)
+    except OSError as exc:   # e.g. file created by root in the Railway console, dashboard runs as another user
+        log.debug("file mirror write failed (%s), DB only", exc)
     sa, get_session = _db()
     if sa:
         try:
