@@ -31,6 +31,8 @@ class FakeClient:
 def _setup(tmp_path, monkeypatch):
     monkeypatch.setattr(m, "STOREFRONTS", tmp_path / "fronts.json")
     monkeypatch.setattr(m, "SMALL_IDS", tmp_path / "ids.json")
+    monkeypatch.setattr(m, "SNOWBALL", tmp_path / "snow.json")
+    monkeypatch.setattr(m.ls, "ELIG_CACHE", tmp_path / "elig.json")
     monkeypatch.setattr(m.ls, "REPO", tmp_path)
     monkeypatch.setattr(m.ls, "BRAND_STATS", tmp_path / "b.json")
     monkeypatch.setattr(m, "KeepaClient", FakeClient)
@@ -70,3 +72,14 @@ def test_mining_storefront_fallback(tmp_path, monkeypatch):
     out = m.run(budget=2000, max_ratings=100, n_storefronts=5, seeds_per_cat=1, max_check=50)
     assert [c["asin"] for c in out] == ["B000000001"] and out[0]["small_sellers"] == 1
     assert m.ls._load_brand_stats()["LockedCo"]["small_sellers"] == ["NEW1"]
+
+
+def test_snowball_saved_and_reused(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    m.run(budget=2000, max_ratings=100, n_storefronts=5, seeds_per_cat=1, max_check=50)
+    assert m.load_json(m.SNOWBALL, []) == ["B000000001"]
+    seen = []
+    orig = m._live_sellers
+    monkeypatch.setattr(m, "_live_sellers", lambda c, asins: seen.extend(asins) or orig(c, asins))
+    m.run(budget=2000, max_ratings=100, n_storefronts=5, seeds_per_cat=1, max_check=50, skip_seeds=True)
+    assert seen[:1] == ["B000000001"]

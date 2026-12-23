@@ -39,6 +39,8 @@ from app.providers.keepa.token_accounting import BudgetLedger  # noqa: E402
 S = ls.settings
 STOREFRONTS = ls.REPO / "digests" / "small_seller_storefronts.json"
 SMALL_IDS = ls.REPO / "digests" / "small_seller_ids.json"
+SNOWBALL = ls.REPO / "digests" / "small_seller_snowball.json"   # eligible ASINs -> next run's starting points
+SEED_PAGES = 4   # rotate through the first 4 pages of seed results (one page per run)
 # Commonly arbitraged brands (lots of OA sellers on their listings) -> good starting points
 SEED_BRANDS = ["Jellycat", "Bambu Lab", "Great Value", "Goodfellow & Co", "onn.", "Good & Gather", "Simple Truth",
                "up & up", "Mainstays", "Equate", "Hyde & EEK! Boutique", "Wondershop"]
@@ -56,7 +58,8 @@ def _seed_selection(cat_id: int) -> dict:
     8+ offers on average over 180 days, FBA Buy Box, Amazon not on it)."""
     return {"categories_include": [cat_id], "monthlySold_gte": 50, "current_COUNT_NEW_gte": 4,
             "avg180_COUNT_NEW_gte": 8, "buyBoxIsFBA": True, "buyBoxIsAmazon": False,
-            "current_BUY_BOX_SHIPPING_gte": 500, "sort": [["monthlySold", "desc"]], "page": 0, "perPage": 50}
+            "current_BUY_BOX_SHIPPING_gte": 500, "sort": [["monthlySold", "desc"]],
+            "page": int(time.time() // 86400) % SEED_PAGES, "perPage": 50}
 
 
 def _seller_selection(seller_ids: list[str]) -> dict:
@@ -146,7 +149,10 @@ def run(budget: int, max_ratings: int, n_storefronts: int, seeds_per_cat: int, m
             seed_asins = (fr.get("asinList") or [])[:seeds_per_cat * 6] + seed_asins
         except Exception as exc:
             print(f"  seed brands skipped ({exc})")
-        seed_asins = list(dict.fromkeys(seed_asins))
+        snow = [a for a in load_json(SNOWBALL, []) if isinstance(a, str)][:20]
+        if snow:
+            print(f"  + {len(snow)} snowball listings (products you were eligible for last run)")
+        seed_asins = list(dict.fromkeys(snow + seed_asins))
         sellers = _live_sellers(client, seed_asins) if seed_asins else []
         print(f"[A] {len(seed_asins)} seed listings -> {len(sellers)} sellers")
 
@@ -205,7 +211,11 @@ def run(budget: int, max_ratings: int, n_storefronts: int, seeds_per_cat: int, m
                 for a in v.get("asins") or []:
                     carriers[a].add(sid)
         ranked = sorted(carriers, key=lambda a: -len(carriers[a]))
-        ranked = list(dict.fromkeys(pf_asins + ranked))[:max_check]   # pre-filtered seller-ID results first
+        ranked = list(dict.fromkeys(pf_asins + ranked))
+        recent = load_json(ls.ELIG_CACHE, {})
+        fresh = [a for a in ranked if a not in recent]
+        ranked = (fresh + [a for a in ranked if a in recent])[:max_check]   # unchecked first, then cached (free)
+        print(f"    {len(fresh)} not checked in the last 7 days")
         for a in pf_asins:
             carriers.setdefault(a, set())
         print(f"[D] {len(set(carriers) | set(pf_asins))} products across small sellers | checking top {len(ranked)}")
@@ -217,6 +227,7 @@ def run(budget: int, max_ratings: int, n_storefronts: int, seeds_per_cat: int, m
         ok = [a for a in ranked if elig[a].status == EligibilityStatus.ELIGIBLE]
         print(f"[E] eligible for your account: {len(ok)} / {len(ranked)}")
         _record_brands(ranked, elig, carriers)
+        save_json(SNOWBALL, list(dict.fromkeys(ok + [a for a in load_json(SNOWBALL, []) if isinstance(a, str)]))[:60])
 
         # F. Keepa rules
         results = []
