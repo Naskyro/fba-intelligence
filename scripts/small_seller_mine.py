@@ -236,10 +236,15 @@ def run(budget: int, max_ratings: int, n_storefronts: int, seeds_per_cat: int, m
         print(f"[F] pass Keepa rules: {len(cands)} / {len(results)}")
         if cands:
             ls._check_live_offers(client, cands, ledger)
+    passed_keepa = list(cands)
     cands = [r for r in cands if r["decision"] in ("CANDIDATE", "BUY")]
     if cands:
         ls._apply_live_amazon(cands)
         cands = [r for r in cands if r["decision"] in ("CANDIDATE", "BUY")]
+    for r in passed_keepa:
+        if r not in cands:
+            print(f"  near miss {r['asin']}  Amazon ${float(r.get('P') or 0):.2f} | {(r.get('title') or '')[:45]}"
+                  f"\n      failed live check: {'; '.join(r.get('reasons') or [])[:180]}")
     cands.sort(key=lambda r: (-r["small_sellers"], -float(r.get("max_cogs") or 0)))
     print(f"[G] final passes: {len(cands)}")
     for c in cands[:40]:
