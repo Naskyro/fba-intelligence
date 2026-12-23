@@ -623,7 +623,7 @@ def _buy_plan(candidates: list[dict]) -> dict:
     return {"budget": budget, "allocated": budget - left, "remaining": left, "lines": lines}
 
 
-def _brand_foundation(client, ledger, max_listings: int = 6, max_storefronts: int = 8,
+def _brand_foundation(client, ledger, max_listings: int = 8, max_storefronts: int = 12,
                       per_storefront: int = 150) -> None:
     """Store-brand listings -> their small sellers -> those sellers' storefronts -> brands
     -> one SP-API eligibility probe per brand. Eligible brands are recorded in BRAND_STATS so
@@ -672,6 +672,7 @@ def _brand_foundation(client, ledger, max_listings: int = 6, max_storefronts: in
     print(f"  {len(sellers)} sellers checked | {len(small)} small sellers (<{SMALL_SELLER_RATINGS} ratings)")
 
     store_asins: list[str] = []
+    sid_asins: dict[str, list[str]] = {}
     for sid in small:
         if ledger.available < 12 + 100:
             break
@@ -680,6 +681,7 @@ def _brand_foundation(client, ledger, max_listings: int = 6, max_storefronts: in
                                 {"seller": sid, "domain": settings.keepa_domain, "storefront": 1}, estimated_cost=10)
             lst = ((r.get("sellers") or {}).get(sid) or {}).get("asinList") or []
             store_asins += lst[:per_storefront]
+            sid_asins[sid] = lst[:per_storefront]
             done[sid] = now
             print(f"    {(info[sid] or {}).get('sellerName', sid)[:28]:<28} {lifetime(info[sid]):>3} ratings | {len(lst)} products")
         except Exception as exc:
@@ -706,6 +708,22 @@ def _brand_foundation(client, ledger, max_listings: int = 6, max_storefronts: in
     print(f"  {len(store_asins)} storefront products -> {len(probe)} new brands to probe")
     elig = _eligibility_map(list(probe.values()))
     _record_brand_stats(catalog, elig)
+
+    # Easy-ungate signal: how many small (<50 ratings) sellers carry each brand
+    stats = _load_brand_stats()
+    for sid, lst in sid_asins.items():
+        for b in {(catalog.get(a) or {}).get("brand") for a in lst} - {None, ""}:
+            v = stats.setdefault(b, {"eligible": 0, "gated": 0, "approval_url": ""})
+            sellers = set(v.get("small_sellers") or [])
+            sellers.add(sid)
+            v["small_sellers"] = sorted(sellers)[:50]
+    for b, a in probe.items():
+        e = elig.get(a)
+        if e and e.status == EligibilityStatus.NOT_ELIGIBLE and not stats.get(b, {}).get("approval_url"):
+            url = next((r.split("Request approval: ")[1] for r in e.reasons if "Request approval: " in r), "")
+            if url:
+                stats[b]["approval_url"] = url
+    save_json(BRAND_STATS, stats)
     opened = sorted(b for b, a in probe.items() if elig[a].status == EligibilityStatus.ELIGIBLE)
     print(f"  brands open for your account: {len(opened)}" + (f" -> {', '.join(opened[:20])}" if opened else ""))
 

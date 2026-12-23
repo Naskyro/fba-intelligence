@@ -16,7 +16,7 @@ BRAND_STATS = Path(__file__).resolve().parents[3] / "digests" / "brand_eligibili
 INVOICE_WAIT_DAYS = 60
 
 st.markdown("## 🔓 Ungate Queue")
-st.caption("Brands Amazon lets you apply for, ranked by how many products they'd open up. Click **Request "
+st.caption("Brands Amazon lets you apply for, sorted by easy-ungate likelihood (small sellers under 50 ratings carrying the brand), then by products unlocked. Click **Request "
            "approval** — if Amazon approves instantly, mark **Approved**; if it asks for invoices, mark **Needs "
            "invoice** (hidden for 60 days, then re-checked as your account grows). Never upload receipts or edited invoices.")
 
@@ -35,7 +35,14 @@ def _visible(v: dict) -> bool:
     return True
 
 
-queue = sorted(((b, v) for b, v in stats.items() if _visible(v)), key=lambda kv: -kv[1]["gated"])
+def _likelihood(v: dict) -> tuple[str, int]:
+    """More small sellers on a brand = accounts like yours got in easily (often one click)."""
+    n = len(v.get("small_sellers") or [])
+    return ("High" if n >= 3 else "Medium" if n >= 1 else "Unknown"), n
+
+
+queue = sorted(((b, v) for b, v in stats.items() if _visible(v)),
+               key=lambda kv: (-_likelihood(kv[1])[1], -kv[1]["gated"]))
 done = {s: sum(1 for v in stats.values() if v.get("ungate_status") == s) for s in ("approved", "invoice", "denied")}
 c1, c2, c3, c4 = st.columns(4)
 c1.metric("To try", len(queue))
@@ -56,7 +63,10 @@ def _mark(brand: str, status: str) -> None:
 
 for brand, v in queue[:50]:
     a, b, c, d, e = st.columns([3, 2, 1.2, 1.2, 1])
-    a.markdown(f"**{brand}**  \n<span style='color:#7a8494'>{v['gated']} products blocked</span>", unsafe_allow_html=True)
+    lk, n = _likelihood(v)
+    color = {"High": "#5fe0a0", "Medium": "#f4c76a"}.get(lk, "#7a8494")
+    a.markdown(f"**{brand}**  " + chr(10) + f"<span style='color:{color}'>Easy-ungate: {lk} ({n} small sellers)</span> · "
+               f"<span style='color:#7a8494'>{v['gated']} products blocked</span>", unsafe_allow_html=True)
     b.link_button("Request approval ↗", v["approval_url"])
     if c.button("Approved", key=f"ok_{brand}"):
         _mark(brand, "approved"); st.rerun()
