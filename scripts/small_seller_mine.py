@@ -112,7 +112,8 @@ def _record_brands(asins: list[str], elig: dict, carriers: dict) -> None:
         print("  approved: " + ", ".join(open_b[:25]))
 
 
-def run(budget: int, max_ratings: int, n_storefronts: int, seeds_per_cat: int, max_check: int) -> list[dict]:
+def run(budget: int, max_ratings: int, n_storefronts: int, seeds_per_cat: int, max_check: int,
+        skip_seeds: bool = False) -> list[dict]:
     ledger = BudgetLedger(total_budget=budget)
     now = time.time()
     fronts = {k: v for k, v in load_json(STOREFRONTS, {}).items() if now - v.get("ts", 0) < 7 * 86400}
@@ -124,7 +125,7 @@ def run(budget: int, max_ratings: int, n_storefronts: int, seeds_per_cat: int, m
     with KeepaClient(ledger=ledger, rate_limiter=KeepaRateLimiter(plan_rate=S.keepa_plan_rate)) as client:
         # A. seed sellers from healthy listings in beginner categories
         seed_asins: list[str] = []
-        for name in SEED_CATEGORIES:
+        for name in ([] if skip_seeds else SEED_CATEGORIES):
             if ledger.available < budget * 0.8:
                 break
             try:
@@ -137,6 +138,8 @@ def run(budget: int, max_ratings: int, n_storefronts: int, seeds_per_cat: int, m
             except Exception as exc:
                 print(f"  {name}: skipped ({exc})")
         try:
+            if skip_seeds:
+                raise RuntimeError("--skip-seeds: reusing saved small sellers")
             sel = {**_seed_selection(ls.CATEGORIES["Toys & Games"]), "brand": SEED_BRANDS}
             sel.pop("categories_include")
             fr = ls._get_with_retry(client.find_products, selection=sel)
@@ -202,7 +205,7 @@ def run(budget: int, max_ratings: int, n_storefronts: int, seeds_per_cat: int, m
                 for a in v.get("asins") or []:
                     carriers[a].add(sid)
         ranked = sorted(carriers, key=lambda a: -len(carriers[a]))
-        ranked = list(dict.fromkeys(ranked[:max_check // 2] + pf_asins + ranked))[:max_check]
+        ranked = list(dict.fromkeys(pf_asins + ranked))[:max_check]   # pre-filtered seller-ID results first
         for a in pf_asins:
             carriers.setdefault(a, set())
         print(f"[D] {len(set(carriers) | set(pf_asins))} products across small sellers | checking top {len(ranked)}")
@@ -272,6 +275,7 @@ if __name__ == "__main__":
     ap.add_argument("--max-ratings", type=int, default=50)
     ap.add_argument("--storefronts", type=int, default=40)
     ap.add_argument("--seeds-per-cat", type=int, default=2)
-    ap.add_argument("--max-check", type=int, default=400, help="top ASINs to eligibility-check")
+    ap.add_argument("--max-check", type=int, default=1500, help="ASINs to eligibility-check (SP-API, free)")
+    ap.add_argument("--skip-seeds", action="store_true", help="reuse saved small sellers, skip seed discovery")
     a = ap.parse_args()
-    run(a.budget, a.max_ratings, a.storefronts, a.seeds_per_cat, a.max_check)
+    run(a.budget, a.max_ratings, a.storefronts, a.seeds_per_cat, a.max_check, a.skip_seeds)
