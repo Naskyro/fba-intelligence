@@ -72,7 +72,7 @@ def _same_product(deal: dict, item: dict) -> bool:
 
 def _queries(n: int) -> list[str]:
     stats = ls._load_brand_stats()
-    open_b = sorted((b for b, v in stats.items() if v.get("eligible", 0) > 0), key=lambda b: -stats[b]["eligible"])
+    open_b = sorted((b for b, v in stats.items() if v.get("eligible", 0) > 0 or v.get("ungate_status") == "approved"), key=lambda b: -stats[b].get("eligible", 0))
     seen, out = set(), []
     for b in open_b[:max(5, n // 2)] + GAME_QUERIES + ls.STORE_BRANDS:
         if b.lower() not in seen and b.lower() not in ("generic", "walmart", "walmart inc."):
@@ -121,6 +121,8 @@ def confirm(matched: dict, keepa_budget: int = 300, tag: str = "rev") -> list[di
     """Steps 3-5: eligibility, Keepa rules, Amazon live data, real store price vs max buy."""
     # 3. eligibility
     elig = ls._eligibility_map(list(matched))
+    ls._record_brand_stats({a: {"brand": m["catalog"].get("brand") or m["deal"].get("query_brand")}
+                            for a, m in matched.items()}, elig)
     asins = [a for a in matched if elig[a].status == EligibilityStatus.ELIGIBLE]
     print(f"[3] eligible for your account: {len(asins)} / {len(matched)}")
     if not asins:

@@ -97,3 +97,12 @@ def test_buy_plan_respects_budget_and_caps():
     assert all(ln["spend"] <= D("700") * D("0.35") for ln in plan["lines"])
     assert all(ln["qty"] <= 40 for ln in plan["lines"])
     assert plan["lines"][0]["est_profit"] == (D("30") - D("10") - D("2.10") - D("12.00")) * plan["lines"][0]["qty"]
+
+
+def test_ungate_status_overrides_learning():
+    import time as _t
+    now = _t.time()
+    stats = {"A": {"gated": 5, "eligible": 0, "ts": now, "ungate_status": "approved"},
+             "B": {"gated": 1, "eligible": 0, "ts": now, "ungate_status": "invoice", "ungate_ts": now},
+             "C": {"gated": 5, "eligible": 0, "ts": now}}
+    assert ls._gated_brands_learned(stats) == {"B", "C"}

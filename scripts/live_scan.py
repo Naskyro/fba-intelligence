@@ -466,8 +466,11 @@ def _load_brand_stats() -> dict:
 def _gated_brands_learned(stats: dict) -> set[str]:
     """Brands where every checked product was gated for this account (3+ samples)."""
     cutoff = time.time() - ELIG_TTL_DAYS * 86400
+    inv_cutoff = time.time() - 60 * 86400
     return {b for b, v in stats.items()
-            if v.get("gated", 0) >= 3 and v.get("eligible", 0) == 0 and v.get("ts", 0) > cutoff}
+            if v.get("ungate_status") != "approved"
+            and ((v.get("ungate_status") == "invoice" and v.get("ungate_ts", 0) > inv_cutoff)
+                 or (v.get("gated", 0) >= 3 and v.get("eligible", 0) == 0 and v.get("ts", 0) > cutoff))}
 
 
 def _record_brand_stats(catalog: dict, eligibility: dict) -> dict:
@@ -741,7 +744,7 @@ def run_scan(budget: int = 1000) -> list[dict]:
 
     stats         = _load_brand_stats()
     learned_gated = _gated_brands_learned(stats)
-    open_brands   = sorted((b for b, v in stats.items() if v.get("eligible", 0) > 0),
+    open_brands   = sorted((b for b, v in stats.items() if v.get("eligible", 0) > 0 or v.get("ungate_status") == "approved"),
                            key=lambda b: -stats[b]["eligible"])
     if open_brands:
         print(f"Prioritising {len(open_brands)} brands confirmed eligible for your account")
