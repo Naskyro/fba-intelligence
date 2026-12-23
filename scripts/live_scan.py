@@ -623,6 +623,58 @@ def _buy_plan(candidates: list[dict]) -> dict:
     return {"budget": budget, "allocated": budget - left, "remaining": left, "lines": lines}
 
 
+def _ungate_signals(client, ledger, max_brands: int = 15) -> None:
+    """For gated brands in the ungate queue, open the blocked listing and count live sellers with
+    <SMALL_SELLER_RATINGS lifetime ratings. Many small sellers = newer accounts got approved easily.
+    Keepa cost ~10/listing + 1/seller."""
+    stats = _load_brand_stats()
+    now = time.time()
+    todo = [(b, v) for b, v in stats.items()
+            if v.get("approval_url") and v.get("gated") and not v.get("ungate_status")
+            and now - v.get("signal_ts", 0) > 14 * 86400]
+    todo.sort(key=lambda kv: -kv[1]["gated"])
+    asin_brand = {}
+    for b, v in todo:
+        m = re.search(r"asin=([A-Z0-9]{10})", v["approval_url"])
+        if m:
+            asin_brand[m.group(1)] = b
+        if len(asin_brand) >= max_brands:
+            break
+    if not asin_brand or ledger.available < len(asin_brand) * 10 + 150:
+        return
+    print(f"\n[UNGATE SIGNAL] checking small sellers on {len(asin_brand)} gated brands")
+    resp = _get_with_retry(client._request, "product",
+                           {"asin": ",".join(asin_brand), "domain": settings.keepa_domain, "stats": 1,
+                            "history": 0, "offers": 20, "only-live-offers": 1},
+                           estimated_cost=len(asin_brand) * 10)
+    listing_sellers: dict[str, list[str]] = {}
+    for prod in resp.get("products") or []:
+        offers = prod.get("offers") or []
+        listing_sellers[prod.get("asin")] = [offers[i].get("sellerId") for i in (prod.get("liveOffersOrder") or [])
+                                             if i < len(offers) and not offers[i].get("isAmazon") and offers[i].get("sellerId")]
+    all_sellers = list(dict.fromkeys(x for v in listing_sellers.values() for x in v))[:100]
+    if not all_sellers or ledger.available < len(all_sellers) + 50:
+        return
+    info = _get_with_retry(client._request, "seller", {"seller": ",".join(all_sellers), "domain": settings.keepa_domain},
+                           estimated_cost=len(all_sellers)).get("sellers") or {}
+
+    def lifetime(v):
+        rc = (v or {}).get("currentRatingCount") or (v or {}).get("ratingCount")
+        return rc[-1] if isinstance(rc, list) and rc else (rc if isinstance(rc, int) else 10 ** 6)
+
+    for asin, sids in listing_sellers.items():
+        b = asin_brand.get(asin)
+        if not b:
+            continue
+        small = [x for x in sids if lifetime(info.get(x)) < SMALL_SELLER_RATINGS]
+        v = stats[b]
+        v["small_sellers"] = sorted(set(v.get("small_sellers") or []) | set(small))[:50]
+        v["listing_sellers"] = len(sids)
+        v["signal_ts"] = now
+        print(f"  {b[:28]:<28} {len(small)} small / {len(sids)} sellers")
+    save_json(BRAND_STATS, stats)
+
+
 def _brand_foundation(client, ledger, max_listings: int = 8, max_storefronts: int = 12,
                       per_storefront: int = 150) -> None:
     """Store-brand listings -> their small sellers -> those sellers' storefronts -> brands
@@ -792,6 +844,7 @@ def run_scan(budget: int = 1000) -> list[dict]:
             print("\n[PHASE 0] Brand foundation: store brands -> small sellers -> their brands")
             try:
                 _brand_foundation(client, ledger)
+                _ungate_signals(client, ledger)
             except Exception as exc:
                 print(f"  brand foundation skipped: {exc}")
             stats = _load_brand_stats()

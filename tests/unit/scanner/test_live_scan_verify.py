@@ -106,3 +106,25 @@ def test_ungate_status_overrides_learning():
              "B": {"gated": 1, "eligible": 0, "ts": now, "ungate_status": "invoice", "ungate_ts": now},
              "C": {"gated": 5, "eligible": 0, "ts": now}}
     assert ls._gated_brands_learned(stats) == {"B", "C"}
+
+
+def test_ungate_signals_counts_small_sellers(tmp_path, monkeypatch):
+    monkeypatch.setattr(ls, "BRAND_STATS", tmp_path / "b.json")
+    ls.save_json(ls.BRAND_STATS, {"Acme": {"gated": 4, "eligible": 0, "approval_url":
+                                            "https://x/approve?asin=B000000001"}})
+
+    class L:
+        available = 10_000
+
+    class C:
+        def _request(self, path, params, estimated_cost=0):
+            if path == "product":
+                return {"products": [{"asin": "B000000001", "liveOffersOrder": [0, 1, 2],
+                                      "offers": [{"sellerId": "S1"}, {"sellerId": "S2"}, {"sellerId": "S3"}]}]}
+            return {"sellers": {"S1": {"currentRatingCount": 5}, "S2": {"currentRatingCount": 12},
+                                "S3": {"currentRatingCount": 900}}}
+
+    monkeypatch.setattr(ls, "_get_with_retry", lambda f, *a, **k: f(*a, **k))
+    ls._ungate_signals(C(), L())
+    v = ls.load_json(ls.BRAND_STATS, {})["Acme"]
+    assert v["small_sellers"] == ["S1", "S2"] and v["listing_sellers"] == 3
