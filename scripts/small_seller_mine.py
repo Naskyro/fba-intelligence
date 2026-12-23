@@ -108,11 +108,15 @@ def _record_brands(asins: list[str], elig: dict, carriers: dict) -> None:
             stats[b]["small_sellers"] = sorted(set(stats[b].get("small_sellers") or []) | carriers.get(a, set()))[:50]
     save_json(ls.BRAND_STATS, stats)
     brands = {(catalog.get(a) or {}).get("brand") for a in asins} - {None, ""}
-    open_b = sorted(b for b in brands if stats.get(b, {}).get("eligible"))
+    open_b = sorted(b for b in brands if stats.get(b, {}).get("eligible") and not stats[b].get("gated"))
+    part_b = sorted(b for b in brands if stats.get(b, {}).get("eligible") and stats[b].get("gated"))
     queue = [b for b in brands if stats.get(b, {}).get("approval_url") and not stats[b].get("eligible")]
-    print(f"  brands: {len(open_b)} approved for you | {len(queue)} added to the Ungate Queue")
+    print(f"  brands: {len(open_b)} open (all checked products eligible) | {len(part_b)} partly open | "
+          f"{len(queue)} added to the Ungate Queue")
     if open_b:
-        print("  approved: " + ", ".join(open_b[:25]))
+        print("  open: " + ", ".join(open_b[:25]))
+    if part_b:
+        print("  partly open (check each product): " + ", ".join(part_b[:25]))
 
 
 def run(budget: int, max_ratings: int, n_storefronts: int, seeds_per_cat: int, max_check: int,

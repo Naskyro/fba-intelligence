@@ -37,7 +37,7 @@ def _asin(url: str) -> str:
 
 
 def _visible(v: dict) -> bool:
-    if not v.get("approval_url") or not v.get("gated") or v.get("eligible"):
+    if not v.get("approval_url") or not v.get("gated"):   # partly-open brands still have gated products to apply for
         return False
     status = v.get("ungate_status")
     if status in ("approved", "denied"):
@@ -57,10 +57,15 @@ def _mark(brand: str, status: str) -> None:
     save_json(BRAND_STATS, stats)
 
 
-approved = sorted((b for b, v in stats.items() if v.get("eligible") or v.get("ungate_status") == "approved"),
-                  key=lambda b: -len(stats[b].get("small_sellers") or []))
+# Eligibility is per product: a brand is only "open" if every product checked so far was eligible.
+approved = sorted((b for b, v in stats.items()
+                   if v.get("ungate_status") == "approved" or (v.get("eligible") and not v.get("gated"))),
+                  key=lambda b: -stats[b].get("eligible", 0))
+partial = sorted((b for b, v in stats.items()
+                  if v.get("eligible") and v.get("gated") and v.get("ungate_status") != "approved"),
+                 key=lambda b: -stats[b]["eligible"] / (stats[b]["eligible"] + stats[b]["gated"]))
 queue = sorted(((b, v) for b, v in stats.items() if _visible(v)),
-               key=lambda kv: (-_likelihood(kv[1])[1], -kv[1]["gated"]))
+               key=lambda kv: (kv[1].get("source") != "auto-ungate list", -_likelihood(kv[1])[1], -kv[1]["gated"]))
 done = {s: sum(1 for v in stats.values() if v.get("ungate_status") == s) for s in ("approved", "invoice", "denied")}
 
 st.markdown("## 🔓 Brand Foundation & Ungate Queue")
@@ -68,20 +73,40 @@ st.caption("Stage 1 (first 1–6 weeks): sell brands Amazon already lets you sel
            "niches, and more brands open up on their own. 20% ROI — even break-even — is fine here; the goal is sales history.")
 
 c1, c2, c3, c4 = st.columns(4)
-c1.metric("Approved brands", len(approved), help=f"Goal: {FOUNDATION_GOAL}+ before focusing on sourcing")
+c1.metric("Open brands", len(approved), help=f"Goal: {FOUNDATION_GOAL}+ before focusing on sourcing. "
+          f"{len(partial)} more are partly open.")
 c2.metric("To try", len(queue))
 c3.metric("Needs invoice", done["invoice"])
 c4.metric("Denied", done["denied"])
 st.progress(min(1.0, len(approved) / FOUNDATION_GOAL),
-            text=f"Foundation: {len(approved)}/{FOUNDATION_GOAL} approved brands")
+            text=f"Foundation: {len(approved)}/{FOUNDATION_GOAL} open brands ({len(partial)} partly open)")
 
-st.markdown("### ✅ Your approved brands")
+st.markdown("### ✅ Brands open to you")
+st.caption("Every product checked so far was eligible. Eligibility is per product, so still confirm each ASIN "
+           "in Seller Amp before buying.")
 if approved:
-    st.caption("Sourcing targets: the daily scan and deal searches look here first. Search these brands in TA or at "
-               "Walmart/Target/Costco.")
-    st.markdown(" · ".join(f"**{b}**" for b in approved[:80]))
+    st.markdown(" · ".join(f"**{b}** ({stats[b].get('eligible', 0)})" for b in approved[:80]))
 else:
-    st.info("None recorded yet — run `python scripts/small_seller_mine.py` in the Railway console.")
+    st.info("None fully confirmed yet — run `python scripts/small_seller_mine.py` in the Railway console.")
+if partial:
+    st.markdown("#### ◐ Partly open")
+    st.caption("Some products in these brands are eligible for you and some are gated (often by category). "
+               "Only buy products that show Eligible: Yes.")
+    st.markdown(" · ".join(f"{b} ({stats[b]['eligible']}/{stats[b]['eligible'] + stats[b]['gated']} open)"
+                           for b in partial[:80]))
+
+with st.expander("📥 Import an auto-ungate ASIN list (spreadsheet of ASINs others got instant approval on)"):
+    st.caption("Upload a .xlsx, .csv or .txt containing ASINs (e.g. the free Fields of Profit list). Then run "
+               "`python scripts/import_asins.py` in the Railway console — it checks each one against your account "
+               "(free) and puts the ones you can apply for at the top of 'Brands to try'.")
+    up = st.file_uploader("ASIN list", type=["xlsx", "csv", "txt"], key="asin_list")
+    if up is not None:
+        from scripts.import_asins import PENDING, extract_asins
+        found = extract_asins(up.getvalue(), up.name)
+        st.write(f"Found **{len(found)}** ASINs.")
+        if found and st.button("Save for checking", type="primary"):
+            save_json(PENDING, found)
+            st.success(f"Saved {len(found)} ASINs. Now run `python scripts/import_asins.py` in the Railway console.")
 
 cats = load_json(CATEGORY_GATES, {})
 st.markdown("### 🗂️ Categories")
@@ -128,7 +153,7 @@ for brand, v in queue[:60]:
     color = {"High": "#5fe0a0", "Medium": "#f4c76a"}.get(lk, "#7a8494")
     asin = _asin(v["approval_url"])
     a, b, c, d, e, f = st.columns([3, 1.1, 1.1, 1.1, 1.3, 1])
-    a.markdown(f"**{brand}**  \n<span style='color:{color}'>{lk} odds · {n} small sellers</span> · "
+    a.markdown(f"**{brand}**  \n<span style='color:{color}'>{'⭐ auto-ungate list · ' if v.get('source') == 'auto-ungate list' else ''}{lk} odds · {n} small sellers</span> · "
                f"<span style='color:#7a8494'>{v['gated']} products blocked</span>", unsafe_allow_html=True)
     b.link_button("Apply ↗", _new_condition(v["approval_url"]), type="primary")
     if asin:
