@@ -30,6 +30,7 @@ logging.disable(logging.INFO)
 
 from scripts import live_scan as ls  # noqa: E402
 from app.core.persist import load_json, save_json  # noqa: E402
+from app.providers.amazon_sp.catalog import catalog_lookup  # noqa: E402
 from app.providers.amazon_sp.eligibility import EligibilityStatus  # noqa: E402
 from app.providers.keepa.client import KeepaClient  # noqa: E402
 from app.providers.keepa.rate_limiter import KeepaRateLimiter  # noqa: E402
@@ -41,6 +42,14 @@ SEED_CATEGORIES = ["Toys & Games", "Games & Accessories", "Arts, Crafts & Sewing
                    "Kitchen & Dining", "Home & Kitchen", "Sports & Outdoors", "Exercise & Fitness",
                    "Outdoor Recreation", "Tools & Home Improvement", "Pet Supplies", "Patio, Lawn & Garden",
                    "Luggage & Travel", "Musical Instruments"]
+
+
+def _seed_selection(cat_id: int) -> dict:
+    """Brand-foundation seed filters: proven arbitrage listings (50+ bought/month, 4+ offers now,
+    8+ offers on average over 180 days, FBA Buy Box, Amazon not on it)."""
+    return {"categories_include": [cat_id], "monthlySold_gte": 50, "current_COUNT_NEW_gte": 4,
+            "avg180_COUNT_NEW_gte": 8, "buyBoxIsFBA": True, "buyBoxIsAmazon": False,
+            "current_BUY_BOX_SHIPPING_gte": 500, "sort": [["monthlySold", "desc"]], "page": 0, "perPage": 50}
 
 
 def _lifetime(v) -> int:
@@ -64,6 +73,29 @@ def _live_sellers(client, asins: list[str]) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+def _record_brands(asins: list[str], elig: dict, carriers: dict) -> None:
+    """Approved brands -> foundation list; gated brands with an approval link -> ungate queue,
+    tagged with the small sellers who carry them."""
+    try:
+        catalog = catalog_lookup(S, asins)
+    except Exception as exc:
+        print(f"  brand lookup skipped: {exc}")
+        return
+    ls._record_brand_stats(catalog, elig)
+    stats = ls._load_brand_stats()
+    for a in asins:
+        b = (catalog.get(a) or {}).get("brand")
+        if b and b in stats:
+            stats[b]["small_sellers"] = sorted(set(stats[b].get("small_sellers") or []) | carriers.get(a, set()))[:50]
+    save_json(ls.BRAND_STATS, stats)
+    brands = {(catalog.get(a) or {}).get("brand") for a in asins} - {None, ""}
+    open_b = sorted(b for b in brands if stats.get(b, {}).get("eligible"))
+    queue = [b for b in brands if stats.get(b, {}).get("approval_url") and not stats[b].get("eligible")]
+    print(f"  brands: {len(open_b)} approved for you | {len(queue)} added to the Ungate Queue")
+    if open_b:
+        print("  approved: " + ", ".join(open_b[:25]))
+
+
 def run(budget: int, max_ratings: int, n_storefronts: int, seeds_per_cat: int, max_check: int) -> list[dict]:
     ledger = BudgetLedger(total_budget=budget)
     now = time.time()
@@ -80,7 +112,10 @@ def run(budget: int, max_ratings: int, n_storefronts: int, seeds_per_cat: int, m
             if ledger.available < budget * 0.6:
                 break
             try:
-                fr = ls._get_with_retry(client.find_products, selection=ls._pf_selection(cat_id=ls.CATEGORIES[name]))
+                try:
+                    fr = ls._get_with_retry(client.find_products, selection=_seed_selection(ls.CATEGORIES[name]))
+                except Exception:
+                    fr = ls._get_with_retry(client.find_products, selection=ls._pf_selection(cat_id=ls.CATEGORIES[name]))
                 seed_asins += (fr.get("asinList") or [])[:seeds_per_cat]
                 time.sleep(3)
             except Exception as exc:
@@ -132,6 +167,7 @@ def run(budget: int, max_ratings: int, n_storefronts: int, seeds_per_cat: int, m
         elig = ls._eligibility_map(ranked)
         ok = [a for a in ranked if elig[a].status == EligibilityStatus.ELIGIBLE]
         print(f"[E] eligible for your account: {len(ok)} / {len(ranked)}")
+        _record_brands(ranked, elig, carriers)
 
         # F. Keepa rules
         results = []

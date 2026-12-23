@@ -28,15 +28,26 @@ def test_mining_end_to_end(tmp_path, monkeypatch):
     monkeypatch.setattr(m, "KeepaClient", FakeClient)
     monkeypatch.setattr(m.ls, "_get_with_retry", lambda f, *a, **k: f(*a, **k))
     monkeypatch.setattr(m.time, "sleep", lambda s: None)
-    monkeypatch.setattr(m.ls, "_eligibility_map", lambda asins: {
-        a: SimpleNamespace(status=EligibilityStatus.ELIGIBLE if a == "B000000001" else EligibilityStatus.NOT_ELIGIBLE)
-        for a in asins})
     monkeypatch.setattr(m.ls, "_verify_product", lambda p, slug: {
         "asin": p["asin"], "decision": "CANDIDATE", "P": "19.99", "max_cogs": "8.00", "title": "Game", "reasons": []})
     monkeypatch.setattr(m.ls, "_check_live_offers", lambda c, cands, l: None)
     monkeypatch.setattr(m.ls, "_apply_live_amazon", lambda cands: None)
     monkeypatch.setattr(m.S, "serpapi_key", "", raising=False)
+    monkeypatch.setattr(m, "catalog_lookup", lambda st, asins: {"B000000001": {"brand": "OpenCo"},
+                                                                "B000000002": {"brand": "LockedCo"}})
+
+    def elig(asins):
+        out = {}
+        for a in asins:
+            ok = a == "B000000001"
+            out[a] = SimpleNamespace(status=EligibilityStatus.ELIGIBLE if ok else EligibilityStatus.NOT_ELIGIBLE,
+                                     reasons=[] if ok else ["Restricted | Request approval: https://sc/approve?asin=" + a])
+        return out
+    monkeypatch.setattr(m.ls, "_eligibility_map", elig)
     out = m.run(budget=2000, max_ratings=100, n_storefronts=5, seeds_per_cat=1, max_check=50)
     assert [c["asin"] for c in out] == ["B000000001"] and out[0]["small_sellers"] == 1
     csvs = list((tmp_path / "digests").glob("ta_reverse_*.csv"))
     assert csvs and "B000000001" in csvs[0].read_text()
+    stats = m.ls._load_brand_stats()
+    assert stats["OpenCo"]["eligible"] == 1
+    assert stats["LockedCo"]["approval_url"].endswith("B000000002") and stats["LockedCo"]["small_sellers"] == ["NEW1"]
