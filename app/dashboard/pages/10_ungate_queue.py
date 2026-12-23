@@ -40,7 +40,7 @@ def _visible(v: dict) -> bool:
     if not v.get("approval_url") or not v.get("gated"):   # partly-open brands still have gated products to apply for
         return False
     status = v.get("ungate_status")
-    if status in ("approved", "denied"):
+    if status in ("approved", "denied", "tcode") or (v.get("tcode") and not status):
         return False
     return not (status == "invoice" and now - v.get("ungate_ts", 0) < INVOICE_WAIT_DAYS * 86400)
 
@@ -138,6 +138,28 @@ else:
     if hard:
         st.caption("Not accepting applications right now: " + ", ".join(hard))
 
+tcode = sorted((b for b, v in stats.items()
+                if v.get("approval_url") and (v.get("ungate_status") == "tcode"
+                                              or (v.get("tcode") and v.get("ungate_status") not in ("approved", "denied", "invoice")))),
+               key=lambda b: -stats[b].get("gated", 0))
+st.markdown("### 🏷️ T-code (Transparency) products")
+st.caption("Amazon asks: 'Will every unit you ship have Transparency serial barcodes?' Sellable only if each box has "
+           "the 'T' 2D barcode or an 'SN' serial code next to the UPC. Buy one, check it, then answer Yes. Units "
+           "without codes are rejected at the warehouse.")
+if tcode:
+    for b in tcode:
+        v = stats[b]
+        a1, b1, c1_, d1 = st.columns([3, 1.1, 1.1, 1.3])
+        a1.markdown(f"**{b}**  ·  <span style='color:#7a8494'>{v.get('gated', 0)} products</span>", unsafe_allow_html=True)
+        b1.link_button("Apply ↗", _new_condition(v["approval_url"]), type="primary")
+        if c1_.button("Approved", key=f"tok_{b}"):
+            _mark(b, "approved"); st.rerun()
+        if d1.button("No T-code", key=f"tno_{b}"):
+            _mark(b, "denied"); st.rerun()
+else:
+    st.caption("None flagged yet. When an Apply page shows the Transparency question, click **Needs T-code** on that "
+               "brand below and it moves here.")
+
 st.markdown("### 🎯 Brands to try")
 st.markdown(
     "1. Click **Apply ↗** — it opens Amazon's approval page with the condition already set to **New**.  \n"
@@ -152,7 +174,7 @@ for brand, v in queue[:60]:
     lk, n = _likelihood(v)
     color = {"High": "#5fe0a0", "Medium": "#f4c76a"}.get(lk, "#7a8494")
     asin = _asin(v["approval_url"])
-    a, b, c, d, e, f = st.columns([3, 1.1, 1.1, 1.1, 1.3, 1])
+    a, b, c, d, t, e, f = st.columns([3, 1.1, 1.1, 1.1, 1.3, 1.3, 1])
     a.markdown(f"**{brand}**  \n<span style='color:{color}'>{'⭐ auto-ungate list · ' if v.get('source') == 'auto-ungate list' else ''}{lk} odds · {n} small sellers</span> · "
                f"<span style='color:#7a8494'>{v['gated']} products blocked</span>", unsafe_allow_html=True)
     b.link_button("Apply ↗", _new_condition(v["approval_url"]), type="primary")
@@ -160,6 +182,8 @@ for brand, v in queue[:60]:
         c.link_button("Listing ↗", f"https://www.amazon.com/dp/{asin}")
     if d.button("Approved", key=f"ok_{brand}"):
         _mark(brand, "approved"); st.rerun()
+    if t.button("Needs T-code", key=f"tc_{brand}"):
+        _mark(brand, "tcode"); st.rerun()
     if e.button("Needs invoice", key=f"inv_{brand}"):
         _mark(brand, "invoice"); st.rerun()
     if f.button("Denied", key=f"no_{brand}"):

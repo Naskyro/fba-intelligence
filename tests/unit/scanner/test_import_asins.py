@@ -31,3 +31,19 @@ def test_run_tags_brands(tmp_path, monkeypatch):
     assert out["open"] == ["OpenCo"] and out["apply"] == ["ApplyCo"]
     stats = ia.ls._load_brand_stats()
     assert stats["ApplyCo"]["source"] == "auto-ungate list"
+
+
+def test_tcode_flag_and_report_groups(tmp_path, monkeypatch):
+    monkeypatch.setattr(ia.ls, "BRAND_STATS", tmp_path / "b.json")
+    elig = {"B0AAAAAAA1": SimpleNamespace(status=EligibilityStatus.NOT_ELIGIBLE, reasons=[
+                "Transparency serial number barcodes required | Request approval: https://sc/approve?asin=B0AAAAAAA1"]),
+            "B0AAAAAAA2": SimpleNamespace(status=EligibilityStatus.NOT_ELIGIBLE, reasons=[
+                "You need approval to list in this brand | Request approval: https://sc/approve?asin=B0AAAAAAA2"]),
+            "B0AAAAAAA3": SimpleNamespace(status=EligibilityStatus.ELIGIBLE, reasons=[])}
+    stats = ia.ls._record_brand_stats({"B0AAAAAAA1": {"brand": "TCo"}, "B0AAAAAAA2": {"brand": "GCo"},
+                                       "B0AAAAAAA3": {"brand": "OCo"}}, elig)
+    assert stats["TCo"]["tcode"] is True and "tcode" not in stats["GCo"]
+    from scripts.ungate_report import groups
+    g = groups(stats)
+    assert [b for b, _ in g["tcode"]] == ["TCo"] and [b for b, _ in g["apply"]] == ["GCo"]
+    assert [b for b, _ in g["open"]] == ["OCo"]

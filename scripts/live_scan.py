@@ -473,6 +473,9 @@ def _gated_brands_learned(stats: dict) -> set[str]:
                  or (v.get("gated", 0) >= 3 and v.get("eligible", 0) == 0 and v.get("ts", 0) > cutoff))}
 
 
+_TCODE_RE = re.compile(r"transparen|serial number|serialized", re.I)
+
+
 def _record_brand_stats(catalog: dict, eligibility: dict) -> dict:
     stats = _load_brand_stats()
     for a, e in eligibility.items():
@@ -490,6 +493,11 @@ def _record_brand_stats(catalog: dict, eligibility: dict) -> dict:
             url = next((r.split("Request approval: ")[1] for r in e.reasons if "Request approval: " in r), "")
             if url and not v["approval_url"]:
                 v["approval_url"] = url
+            msg = (e.reasons or [""])[0].split(" | ")[0][:200]
+            if msg:
+                v["reason"] = msg
+            if any(_TCODE_RE.search(r) for r in e.reasons or []):
+                v["tcode"] = True
     BRAND_STATS.parent.mkdir(exist_ok=True)
     save_json(BRAND_STATS, stats)
     return stats
