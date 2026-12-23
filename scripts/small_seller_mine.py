@@ -38,10 +38,14 @@ from app.providers.keepa.token_accounting import BudgetLedger  # noqa: E402
 
 S = ls.settings
 STOREFRONTS = ls.REPO / "digests" / "small_seller_storefronts.json"
+SMALL_IDS = ls.REPO / "digests" / "small_seller_ids.json"
 SEED_CATEGORIES = ["Toys & Games", "Games & Accessories", "Arts, Crafts & Sewing", "Office Products",
                    "Kitchen & Dining", "Home & Kitchen", "Sports & Outdoors", "Exercise & Fitness",
                    "Outdoor Recreation", "Tools & Home Improvement", "Pet Supplies", "Patio, Lawn & Garden",
                    "Luggage & Travel", "Musical Instruments"]
+
+
+VERIFY_RESERVE = 200   # tokens kept for Keepa rule checks (~65 products); everything else goes to storefronts
 
 
 def _seed_selection(cat_id: int) -> dict:
@@ -101,7 +105,7 @@ def run(budget: int, max_ratings: int, n_storefronts: int, seeds_per_cat: int, m
     now = time.time()
     fronts = {k: v for k, v in load_json(STOREFRONTS, {}).items() if now - v.get("ts", 0) < 7 * 86400}
     stats = ls._load_brand_stats()
-    known_small = {sid for v in stats.values() for sid in (v.get("small_sellers") or [])}
+    known_small = {sid for v in stats.values() for sid in (v.get("small_sellers") or [])} | set(load_json(SMALL_IDS, []))
     print(f"\nSmall-seller mining | budget {budget} tokens | small = under {max_ratings} ratings")
     print(f"  {len(fronts)} storefronts cached (free) | {len(known_small)} small sellers already known")
 
@@ -109,7 +113,7 @@ def run(budget: int, max_ratings: int, n_storefronts: int, seeds_per_cat: int, m
         # A. seed sellers from healthy listings in beginner categories
         seed_asins: list[str] = []
         for name in SEED_CATEGORIES:
-            if ledger.available < budget * 0.6:
+            if ledger.available < budget * 0.8:
                 break
             try:
                 try:
@@ -125,13 +129,15 @@ def run(budget: int, max_ratings: int, n_storefronts: int, seeds_per_cat: int, m
         print(f"[A] {len(seed_asins)} seed listings -> {len(sellers)} sellers")
 
         # B. ratings -> small sellers
-        new = [s for s in sellers if s not in fronts and s not in known_small][:200]
+        print(f"    tokens left: {ledger.available}")
+        new = [s for s in sellers if s not in fronts and s not in known_small][:120]
         info = {}
         for i in range(0, len(new), 20):
-            if ledger.available < 20 + n_storefronts * 2:
+            if ledger.available < 20 + 300:
                 break
             info.update(_req(client, "seller", {"seller": ",".join(new[i:i + 20])}, len(new[i:i + 20])).get("sellers") or {})
         small = sorted({s for s, v in info.items() if _lifetime(v) < max_ratings} | known_small)
+        save_json(SMALL_IDS, small)
         print(f"[B] {len(small)} small sellers to mine")
 
         # C. storefronts
@@ -139,7 +145,7 @@ def run(budget: int, max_ratings: int, n_storefronts: int, seeds_per_cat: int, m
         for sid in small:
             if sid in fronts:
                 continue
-            if pulled >= n_storefronts or ledger.available < 10 + max_check * ls.VERIFY_COST // 2:
+            if pulled >= n_storefronts or ledger.available < 10 + VERIFY_RESERVE:
                 break
             try:
                 r = _req(client, "seller", {"seller": sid, "storefront": 1}, 10)
@@ -150,7 +156,7 @@ def run(budget: int, max_ratings: int, n_storefronts: int, seeds_per_cat: int, m
             except Exception as exc:
                 print(f"  storefront {sid} skipped: {exc}")
         save_json(STOREFRONTS, fronts)
-        print(f"[C] {pulled} storefronts pulled now + {len(fronts) - pulled} from cache")
+        print(f"[C] {pulled} storefronts pulled now + {len(fronts) - pulled} from cache | tokens left: {ledger.available}")
 
         # D. rank ASINs by number of small sellers carrying them
         carriers: dict[str, set] = defaultdict(set)
@@ -225,7 +231,7 @@ if __name__ == "__main__":
     ap.add_argument("--budget", type=int, default=1200)
     ap.add_argument("--max-ratings", type=int, default=100)
     ap.add_argument("--storefronts", type=int, default=40)
-    ap.add_argument("--seeds-per-cat", type=int, default=3)
+    ap.add_argument("--seeds-per-cat", type=int, default=2)
     ap.add_argument("--max-check", type=int, default=400, help="top ASINs to eligibility-check")
     a = ap.parse_args()
     run(a.budget, a.max_ratings, a.storefronts, a.seeds_per_cat, a.max_check)

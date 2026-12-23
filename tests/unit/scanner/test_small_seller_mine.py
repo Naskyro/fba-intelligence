@@ -23,6 +23,7 @@ class FakeClient:
 
 def test_mining_end_to_end(tmp_path, monkeypatch):
     monkeypatch.setattr(m, "STOREFRONTS", tmp_path / "fronts.json")
+    monkeypatch.setattr(m, "SMALL_IDS", tmp_path / "ids.json")
     monkeypatch.setattr(m.ls, "REPO", tmp_path)
     monkeypatch.setattr(m.ls, "BRAND_STATS", tmp_path / "b.json")
     monkeypatch.setattr(m, "KeepaClient", FakeClient)
