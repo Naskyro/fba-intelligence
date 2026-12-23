@@ -1,0 +1,195 @@
+"""Small-seller mining: find what newer sellers (few ratings) are selling, then keep what YOU can sell.
+
+Idea: if several small sellers carry a product, it's usually ungated for newer accounts, sourceable
+at retail, and has room for more sellers. Steps:
+  A. Seed small sellers: known ones (free) + sellers on healthy listings in beginner categories.
+  B. Look up seller ratings (1 token each) -> keep sellers under --max-ratings.
+  C. Pull their storefronts (10 tokens each; cached 7 days and reused free on later runs).
+  D. Rank every ASIN by how many small sellers carry it.
+  E. Amazon eligibility for your account (SP-API, free).
+  F. Keepa rules (Buy Box rotation, PL, IP, hazmat, price stability) + live offers + Amazon fees.
+  G. Save: digests/small_sellers_<ts>.json, an ASIN list for TA Reverse Search, and (if SERPAPI_KEY)
+     a Google Shopping check on the top passes -> confirmed ones show on the Candidates page.
+
+Usage: python scripts/small_seller_mine.py [--budget 1200] [--max-ratings 100] [--storefronts 40]
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import logging
+import sys
+import time
+from collections import defaultdict
+from datetime import datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+logging.disable(logging.INFO)
+
+from scripts import live_scan as ls  # noqa: E402
+from app.core.persist import load_json, save_json  # noqa: E402
+from app.providers.amazon_sp.eligibility import EligibilityStatus  # noqa: E402
+from app.providers.keepa.client import KeepaClient  # noqa: E402
+from app.providers.keepa.rate_limiter import KeepaRateLimiter  # noqa: E402
+from app.providers.keepa.token_accounting import BudgetLedger  # noqa: E402
+
+S = ls.settings
+STOREFRONTS = ls.REPO / "digests" / "small_seller_storefronts.json"
+SEED_CATEGORIES = ["Toys & Games", "Games & Accessories", "Arts, Crafts & Sewing", "Office Products",
+                   "Kitchen & Dining", "Home & Kitchen", "Sports & Outdoors", "Exercise & Fitness",
+                   "Outdoor Recreation", "Tools & Home Improvement", "Pet Supplies", "Patio, Lawn & Garden",
+                   "Luggage & Travel", "Musical Instruments"]
+
+
+def _lifetime(v) -> int:
+    rc = (v or {}).get("currentRatingCount") or (v or {}).get("ratingCount")
+    return rc[-1] if isinstance(rc, list) and rc else (rc if isinstance(rc, int) else 10 ** 6)
+
+
+def _req(client, path, params, cost):
+    return ls._get_with_retry(client._request, path, {"domain": S.keepa_domain, **params}, estimated_cost=cost)
+
+
+def _live_sellers(client, asins: list[str]) -> list[str]:
+    out = []
+    for i in range(0, len(asins), 5):
+        for prod in _req(client, "product", {"asin": ",".join(asins[i:i + 5]), "stats": 1, "history": 0,
+                                             "offers": 20, "only-live-offers": 1}, len(asins[i:i + 5]) * 10
+                         ).get("products") or []:
+            offers = prod.get("offers") or []
+            out += [offers[j].get("sellerId") for j in (prod.get("liveOffersOrder") or [])
+                    if j < len(offers) and not offers[j].get("isAmazon") and offers[j].get("sellerId")]
+    return list(dict.fromkeys(out))
+
+
+def run(budget: int, max_ratings: int, n_storefronts: int, seeds_per_cat: int, max_check: int) -> list[dict]:
+    ledger = BudgetLedger(total_budget=budget)
+    now = time.time()
+    fronts = {k: v for k, v in load_json(STOREFRONTS, {}).items() if now - v.get("ts", 0) < 7 * 86400}
+    stats = ls._load_brand_stats()
+    known_small = {sid for v in stats.values() for sid in (v.get("small_sellers") or [])}
+    print(f"\nSmall-seller mining | budget {budget} tokens | small = under {max_ratings} ratings")
+    print(f"  {len(fronts)} storefronts cached (free) | {len(known_small)} small sellers already known")
+
+    with KeepaClient(ledger=ledger, rate_limiter=KeepaRateLimiter(plan_rate=S.keepa_plan_rate)) as client:
+        # A. seed sellers from healthy listings in beginner categories
+        seed_asins: list[str] = []
+        for name in SEED_CATEGORIES:
+            if ledger.available < budget * 0.6:
+                break
+            try:
+                fr = ls._get_with_retry(client.find_products, selection=ls._pf_selection(cat_id=ls.CATEGORIES[name]))
+                seed_asins += (fr.get("asinList") or [])[:seeds_per_cat]
+                time.sleep(3)
+            except Exception as exc:
+                print(f"  {name}: skipped ({exc})")
+        seed_asins = list(dict.fromkeys(seed_asins))
+        sellers = _live_sellers(client, seed_asins) if seed_asins else []
+        print(f"[A] {len(seed_asins)} seed listings -> {len(sellers)} sellers")
+
+        # B. ratings -> small sellers
+        new = [s for s in sellers if s not in fronts and s not in known_small][:200]
+        info = {}
+        for i in range(0, len(new), 20):
+            if ledger.available < 20 + n_storefronts * 2:
+                break
+            info.update(_req(client, "seller", {"seller": ",".join(new[i:i + 20])}, len(new[i:i + 20])).get("sellers") or {})
+        small = sorted({s for s, v in info.items() if _lifetime(v) < max_ratings} | known_small)
+        print(f"[B] {len(small)} small sellers to mine")
+
+        # C. storefronts
+        pulled = 0
+        for sid in small:
+            if sid in fronts:
+                continue
+            if pulled >= n_storefronts or ledger.available < 10 + max_check * ls.VERIFY_COST // 2:
+                break
+            try:
+                r = _req(client, "seller", {"seller": sid, "storefront": 1}, 10)
+                v = (r.get("sellers") or {}).get(sid) or {}
+                fronts[sid] = {"ts": now, "name": v.get("sellerName", sid), "ratings": _lifetime(v),
+                               "asins": (v.get("asinList") or [])[:300]}
+                pulled += 1
+            except Exception as exc:
+                print(f"  storefront {sid} skipped: {exc}")
+        save_json(STOREFRONTS, fronts)
+        print(f"[C] {pulled} storefronts pulled now + {len(fronts) - pulled} from cache")
+
+        # D. rank ASINs by number of small sellers carrying them
+        carriers: dict[str, set] = defaultdict(set)
+        for sid, v in fronts.items():
+            if v.get("ratings", 10 ** 6) < max_ratings:
+                for a in v.get("asins") or []:
+                    carriers[a].add(sid)
+        ranked = sorted(carriers, key=lambda a: -len(carriers[a]))[:max_check]
+        print(f"[D] {len(carriers)} products across small sellers | checking top {len(ranked)}")
+        if not ranked:
+            return []
+
+        # E. eligibility
+        elig = ls._eligibility_map(ranked)
+        ok = [a for a in ranked if elig[a].status == EligibilityStatus.ELIGIBLE]
+        print(f"[E] eligible for your account: {len(ok)} / {len(ranked)}")
+
+        # F. Keepa rules
+        results = []
+        for i in range(0, len(ok), 20):
+            batch = ok[i:i + 20]
+            if ledger.available < len(batch) * ls.VERIFY_COST + 40:
+                print(f"  [BUDGET] stopping with {len(ok) - i} eligible products unchecked")
+                break
+            for prod in _req(client, "product", {"asin": ",".join(batch), "stats": 90, "history": 1,
+                                                 "days": 180, "buybox": 1}, len(batch) * ls.VERIFY_COST
+                             ).get("products") or []:
+                r = ls._verify_product(prod, ls._slug_for(prod))
+                if r:
+                    r["small_sellers"] = len(carriers[r["asin"]])
+                    results.append(r)
+        cands = [r for r in results if r["decision"] in ("CANDIDATE", "BUY")]
+        print(f"[F] pass Keepa rules: {len(cands)} / {len(results)}")
+        if cands:
+            ls._check_live_offers(client, cands, ledger)
+    cands = [r for r in cands if r["decision"] in ("CANDIDATE", "BUY")]
+    if cands:
+        ls._apply_live_amazon(cands)
+        cands = [r for r in cands if r["decision"] in ("CANDIDATE", "BUY")]
+    cands.sort(key=lambda r: (-r["small_sellers"], -float(r.get("max_cogs") or 0)))
+    print(f"[G] final passes: {len(cands)}")
+    for c in cands[:40]:
+        print(f"  {c['asin']}  {c['small_sellers']} small sellers | Amazon ${float(c['P']):.2f} | "
+              f"max buy ${float(c['max_cogs']):.2f} | {c['title'][:55]}")
+
+    if cands and S.serpapi_key:
+        print("\n[G2] Google Shopping check on top passes")
+        ls._find_sources(cands)
+
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M")
+    d = ls.REPO / "digests"
+    d.mkdir(exist_ok=True)
+    rows = sorted(results, key=lambda r: (r["decision"] not in ("CANDIDATE", "BUY"), -r["small_sellers"]))
+    with open(d / f"ta_reverse_{ts}.csv", "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        w.writerow(["ASIN"])
+        w.writerows([r["asin"]] for r in rows)
+    (d / f"small_sellers_{ts}.json").write_text(
+        json.dumps({"candidates": cands, "eligible_checked": results}, indent=2, default=str), encoding="utf-8")
+    found = [c for c in cands if c.get("source_found")]
+    if found:
+        (d / f"scan_{ts}_ss.json").write_text(json.dumps(
+            {"mode": "small_sellers", "candidates": cands, "all_scored": results, "buy_plan": ls._buy_plan(found)},
+            indent=2, default=str), encoding="utf-8")
+    print(f"\nSaved: small_sellers_{ts}.json + ta_reverse_{ts}.csv ({len(rows)} ASINs for TA Reverse Search)")
+    return cands
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--budget", type=int, default=1200)
+    ap.add_argument("--max-ratings", type=int, default=100)
+    ap.add_argument("--storefronts", type=int, default=40)
+    ap.add_argument("--seeds-per-cat", type=int, default=3)
+    ap.add_argument("--max-check", type=int, default=400, help="top ASINs to eligibility-check")
+    a = ap.parse_args()
+    run(a.budget, a.max_ratings, a.storefronts, a.seeds_per_cat, a.max_check)

@@ -26,3 +26,26 @@ if f and st.button("Check these leads", type="primary"):
     st.success(f"{len(confirmed)} confirmed buys — see the Candidates page." if confirmed
                else "No confirmed buys in this file.")
     st.code(buf.getvalue()[-6000:] or "(no output)")
+
+st.divider()
+st.markdown("### 🕵️ Small-seller products")
+st.caption("From `python scripts/small_seller_mine.py`: products newer sellers (few ratings) carry that you're "
+           "eligible for. Download the ASIN list and upload it in TA → **Reverse Search** to find store prices, "
+           "then bring that TA export back here.")
+_d = Path(__file__).resolve().parents[3] / "digests"
+_csvs = sorted(_d.glob("ta_reverse_*.csv"))
+_jsons = sorted(_d.glob("small_sellers_*.json"))
+if not _csvs:
+    st.info("No small-seller run yet. In the Railway console: `python scripts/small_seller_mine.py`")
+else:
+    import json as _json
+    st.download_button(f"Download ASIN list for TA Reverse Search ({_csvs[-1].name})",
+                       _csvs[-1].read_bytes(), file_name=_csvs[-1].name, mime="text/csv")
+    if _jsons:
+        _data = _json.loads(_jsons[-1].read_text(encoding="utf-8"))
+        _rows = [{"ASIN": r["asin"], "Small sellers": r.get("small_sellers"), "Passes rules": r["decision"] in ("CANDIDATE", "BUY"),
+                  "Amazon price": r.get("P"), "Max buy": r.get("max_cogs"), "Title": (r.get("title") or "")[:70],
+                  "Why rejected": "; ".join(r.get("reasons") or [])[:120]}
+                 for r in _data.get("eligible_checked", [])]
+        _rows.sort(key=lambda x: (not x["Passes rules"], -(x["Small sellers"] or 0)))
+        st.dataframe(_rows, use_container_width=True, hide_index=True)

@@ -821,7 +821,7 @@ def run_scan(budget: int = 1000) -> list[dict]:
     stats         = _load_brand_stats()
     learned_gated = _gated_brands_learned(stats)
     open_brands   = sorted((b for b, v in stats.items() if v.get("eligible", 0) > 0 or v.get("ungate_status") == "approved"),
-                           key=lambda b: -stats[b]["eligible"])
+                           key=lambda b: -stats[b].get("eligible", 0))
     if open_brands:
         print(f"Prioritising {len(open_brands)} brands confirmed eligible for your account")
     seen_b: set[str] = set()
