@@ -64,7 +64,7 @@ CATEGORIES: dict[str, int] = {
     "Outdoor Recreation":       706814011,
     "Exercise & Fitness":       3407731,
     "Team Sports":              3400371,
-    "Tools & Home Improvement": 468642,
+    "Tools & Home Improvement": 228013,
     "Office Products":          1064954,
     "Patio, Lawn & Garden":     2972638,
     "Pet Supplies":             2619533,
@@ -74,7 +74,7 @@ CATEGORIES: dict[str, int] = {
     "Musical Instruments":      11091801,
     "Luggage & Travel":         9479199011,
     "Automotive":               15684181,
-    "Health & Household":       3760911,
+    "Health & Household":       3760901,
     "Industrial & Scientific":  16310091,
     "Games & Accessories":      166220011,
 }

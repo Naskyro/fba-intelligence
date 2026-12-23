@@ -17,6 +17,7 @@ from app.core.persist import load_json, save_json
 BRAND_STATS = Path(__file__).resolve().parents[3] / "digests" / "brand_eligibility.json"
 INVOICE_WAIT_DAYS = 60
 FOUNDATION_GOAL = 10
+CATEGORY_GATES = BRAND_STATS.parent / "category_gates.json"
 
 stats = load_json(BRAND_STATS, {})
 now = time.time()
@@ -81,6 +82,36 @@ if approved:
     st.markdown(" · ".join(f"**{b}**" for b in approved[:80]))
 else:
     st.info("None recorded yet — run `python scripts/small_seller_mine.py` in the Railway console.")
+
+cats = load_json(CATEGORY_GATES, {})
+st.markdown("### 🗂️ Categories")
+if not cats:
+    st.info("No category sweep yet — run `python scripts/category_sweep.py` in the Railway console (~300 Keepa tokens).")
+else:
+    open_c = sorted(n for n, v in cats.items() if v.get("verdict") == "open" or v.get("ungate_status") == "approved")
+    st.caption("Category approvals unlock far more than a single brand (like your Plush and Collectible Cards wins).")
+    st.markdown("**Open to you:** " + (", ".join(open_c) or "none yet"))
+    to_try = sorted(((n, v) for n, v in cats.items()
+                     if v.get("approval_url") and v.get("verdict") in ("gated", "mixed")
+                     and v.get("ungate_status") not in ("approved", "denied")
+                     and not (v.get("ungate_status") == "invoice" and now - v.get("ungate_ts", 0) < INVOICE_WAIT_DAYS * 86400)),
+                    key=lambda kv: (kv[1]["verdict"] != "gated", -kv[1].get("gated", 0)))
+    for name, v in to_try:
+        a, b, c, d, e, f = st.columns([3, 1.1, 1.1, 1.1, 1.3, 1])
+        a.markdown(f"**{name}**  \n<span style='color:#7a8494'>{v['gated']}/{v['checked']} top listings gated "
+                   f"({v['verdict']}) · {v.get('reason', '')[:70]}</span>", unsafe_allow_html=True)
+        b.link_button("Apply ↗", _new_condition(v["approval_url"]), type="primary")
+        if v.get("sample_asin"):
+            c.link_button("Listing ↗", f"https://www.amazon.com/dp/{v['sample_asin']}")
+        for col, label, status in ((d, "Approved", "approved"), (e, "Needs docs", "invoice"), (f, "Denied", "denied")):
+            if col.button(label, key=f"cat_{status}_{name}"):
+                cats[name]["ungate_status"] = status
+                cats[name]["ungate_ts"] = time.time()
+                save_json(CATEGORY_GATES, cats)
+                st.rerun()
+    hard = sorted(n for n, v in cats.items() if v.get("verdict") == "hard")
+    if hard:
+        st.caption("Not accepting applications right now: " + ", ".join(hard))
 
 st.markdown("### 🎯 Brands to try")
 st.markdown(

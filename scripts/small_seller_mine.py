@@ -39,6 +39,9 @@ from app.providers.keepa.token_accounting import BudgetLedger  # noqa: E402
 S = ls.settings
 STOREFRONTS = ls.REPO / "digests" / "small_seller_storefronts.json"
 SMALL_IDS = ls.REPO / "digests" / "small_seller_ids.json"
+# Commonly arbitraged brands (lots of OA sellers on their listings) -> good starting points
+SEED_BRANDS = ["Jellycat", "Bambu Lab", "Great Value", "Goodfellow & Co", "onn.", "Good & Gather", "Simple Truth",
+               "up & up", "Mainstays", "Equate", "Hyde & EEK! Boutique", "Wondershop"]
 SEED_CATEGORIES = ["Toys & Games", "Games & Accessories", "Arts, Crafts & Sewing", "Office Products",
                    "Kitchen & Dining", "Home & Kitchen", "Sports & Outdoors", "Exercise & Fitness",
                    "Outdoor Recreation", "Tools & Home Improvement", "Pet Supplies", "Patio, Lawn & Garden",
@@ -54,6 +57,15 @@ def _seed_selection(cat_id: int) -> dict:
     return {"categories_include": [cat_id], "monthlySold_gte": 50, "current_COUNT_NEW_gte": 4,
             "avg180_COUNT_NEW_gte": 8, "buyBoxIsFBA": True, "buyBoxIsAmazon": False,
             "current_BUY_BOX_SHIPPING_gte": 500, "sort": [["monthlySold", "desc"]], "page": 0, "perPage": 50}
+
+
+def _seller_selection(seller_ids: list[str]) -> dict:
+    """All products these sellers offer, pre-filtered like a brand-foundation Keepa search:
+    selling (rank < 250k), Amazon off the Buy Box, 3+ new offers, Buy Box inside the price band."""
+    return {"sellerIds": seller_ids[:50], "current_SALES_gte": 1, "current_SALES_lte": 250_000,
+            "buyBoxIsAmazon": False, "current_COUNT_NEW_gte": 3,
+            "current_BUY_BOX_SHIPPING_gte": ls.PF_PRICE_MIN, "current_BUY_BOX_SHIPPING_lte": ls.PF_PRICE_MAX,
+            "sort": [["current_SALES", "asc"]], "page": 0, "perPage": 500}
 
 
 def _lifetime(v) -> int:
@@ -124,6 +136,13 @@ def run(budget: int, max_ratings: int, n_storefronts: int, seeds_per_cat: int, m
                 time.sleep(3)
             except Exception as exc:
                 print(f"  {name}: skipped ({exc})")
+        try:
+            sel = {**_seed_selection(ls.CATEGORIES["Toys & Games"]), "brand": SEED_BRANDS}
+            sel.pop("categories_include")
+            fr = ls._get_with_retry(client.find_products, selection=sel)
+            seed_asins = (fr.get("asinList") or [])[:seeds_per_cat * 6] + seed_asins
+        except Exception as exc:
+            print(f"  seed brands skipped ({exc})")
         seed_asins = list(dict.fromkeys(seed_asins))
         sellers = _live_sellers(client, seed_asins) if seed_asins else []
         print(f"[A] {len(seed_asins)} seed listings -> {len(sellers)} sellers")
@@ -140,9 +159,27 @@ def run(budget: int, max_ratings: int, n_storefronts: int, seeds_per_cat: int, m
         save_json(SMALL_IDS, small)
         print(f"[B] {len(small)} small sellers to mine")
 
-        # C. storefronts
+        # C. Keepa Product Finder by seller IDs (50 sellers per search, ~10-20 tokens) -> pre-filtered products
+        pf_asins: list[str] = []
+        pf_ok = True
+        for i in range(0, len(small), 50):
+            if ledger.available < 30 + VERIFY_RESERVE:
+                break
+            try:
+                fr = ls._get_with_retry(client.find_products, selection=_seller_selection(small[i:i + 50]))
+                pf_asins += fr.get("asinList") or []
+                time.sleep(3)
+            except Exception as exc:
+                print(f"  seller-ID search failed ({exc}) — falling back to storefronts")
+                pf_ok = False
+                break
+        pf_asins = list(dict.fromkeys(pf_asins))
+        print(f"[C1] seller-ID search: {len(pf_asins)} pre-filtered products from {len(small)} small sellers"
+              f" | tokens left: {ledger.available}")
+
+        # C2. storefronts only as a fallback (gives per-seller carrier counts)
         pulled = 0
-        for sid in small:
+        for sid in ([] if pf_ok and pf_asins else small):
             if sid in fronts:
                 continue
             if pulled >= n_storefronts or ledger.available < 10 + VERIFY_RESERVE:
@@ -156,7 +193,7 @@ def run(budget: int, max_ratings: int, n_storefronts: int, seeds_per_cat: int, m
             except Exception as exc:
                 print(f"  storefront {sid} skipped: {exc}")
         save_json(STOREFRONTS, fronts)
-        print(f"[C] {pulled} storefronts pulled now + {len(fronts) - pulled} from cache | tokens left: {ledger.available}")
+        print(f"[C2] {pulled} storefronts pulled now + {len(fronts) - pulled} from cache | tokens left: {ledger.available}")
 
         # D. rank ASINs by number of small sellers carrying them
         carriers: dict[str, set] = defaultdict(set)
@@ -164,8 +201,11 @@ def run(budget: int, max_ratings: int, n_storefronts: int, seeds_per_cat: int, m
             if v.get("ratings", 10 ** 6) < max_ratings:
                 for a in v.get("asins") or []:
                     carriers[a].add(sid)
-        ranked = sorted(carriers, key=lambda a: -len(carriers[a]))[:max_check]
-        print(f"[D] {len(carriers)} products across small sellers | checking top {len(ranked)}")
+        ranked = sorted(carriers, key=lambda a: -len(carriers[a]))
+        ranked = list(dict.fromkeys(ranked[:max_check // 2] + pf_asins + ranked))[:max_check]
+        for a in pf_asins:
+            carriers.setdefault(a, set())
+        print(f"[D] {len(set(carriers) | set(pf_asins))} products across small sellers | checking top {len(ranked)}")
         if not ranked:
             return []
 
@@ -229,7 +269,7 @@ def run(budget: int, max_ratings: int, n_storefronts: int, seeds_per_cat: int, m
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--budget", type=int, default=1200)
-    ap.add_argument("--max-ratings", type=int, default=100)
+    ap.add_argument("--max-ratings", type=int, default=50)
     ap.add_argument("--storefronts", type=int, default=40)
     ap.add_argument("--seeds-per-cat", type=int, default=2)
     ap.add_argument("--max-check", type=int, default=400, help="top ASINs to eligibility-check")

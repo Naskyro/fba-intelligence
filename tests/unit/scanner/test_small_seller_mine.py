@@ -5,10 +5,17 @@ from app.providers.amazon_sp.eligibility import EligibilityStatus
 
 
 class FakeClient:
+    seller_search_works = True
+
     def __init__(self, *a, **k): pass
     def __enter__(self): return self
     def __exit__(self, *a): return False
-    def find_products(self, selection): return {"asinList": ["S00000001A"]}
+    def find_products(self, selection):
+        if "sellerIds" in selection:
+            if not self.seller_search_works:
+                raise RuntimeError("400")
+            return {"asinList": ["B000000001", "B000000002"]}
+        return {"asinList": ["S00000001A"]}
     def _request(self, path, params, estimated_cost=0):
         if path == "product" and "offers" in params:
             return {"products": [{"asin": "S00000001A", "liveOffersOrder": [0, 1],
@@ -21,7 +28,7 @@ class FakeClient:
         return {"products": [{"asin": a} for a in params["asin"].split(",")]}
 
 
-def test_mining_end_to_end(tmp_path, monkeypatch):
+def _setup(tmp_path, monkeypatch):
     monkeypatch.setattr(m, "STOREFRONTS", tmp_path / "fronts.json")
     monkeypatch.setattr(m, "SMALL_IDS", tmp_path / "ids.json")
     monkeypatch.setattr(m.ls, "REPO", tmp_path)
@@ -45,10 +52,21 @@ def test_mining_end_to_end(tmp_path, monkeypatch):
                                      reasons=[] if ok else ["Restricted | Request approval: https://sc/approve?asin=" + a])
         return out
     monkeypatch.setattr(m.ls, "_eligibility_map", elig)
+
+
+def test_mining_seller_id_search(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
     out = m.run(budget=2000, max_ratings=100, n_storefronts=5, seeds_per_cat=1, max_check=50)
-    assert [c["asin"] for c in out] == ["B000000001"] and out[0]["small_sellers"] == 1
+    assert [c["asin"] for c in out] == ["B000000001"]
     csvs = list((tmp_path / "digests").glob("ta_reverse_*.csv"))
     assert csvs and "B000000001" in csvs[0].read_text()
     stats = m.ls._load_brand_stats()
-    assert stats["OpenCo"]["eligible"] == 1
-    assert stats["LockedCo"]["approval_url"].endswith("B000000002") and stats["LockedCo"]["small_sellers"] == ["NEW1"]
+    assert stats["OpenCo"]["eligible"] == 1 and stats["LockedCo"]["approval_url"].endswith("B000000002")
+
+
+def test_mining_storefront_fallback(tmp_path, monkeypatch):
+    _setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(FakeClient, "seller_search_works", False)
+    out = m.run(budget=2000, max_ratings=100, n_storefronts=5, seeds_per_cat=1, max_check=50)
+    assert [c["asin"] for c in out] == ["B000000001"] and out[0]["small_sellers"] == 1
+    assert m.ls._load_brand_stats()["LockedCo"]["small_sellers"] == ["NEW1"]
