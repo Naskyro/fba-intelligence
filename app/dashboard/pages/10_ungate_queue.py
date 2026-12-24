@@ -95,6 +95,30 @@ if partial:
     st.markdown(" · ".join(f"{b} ({stats[b]['eligible']}/{stats[b]['eligible'] + stats[b]['gated']} open)"
                            for b in partial[:80]))
 
+_rep = load_json(BRAND_STATS.parent / "eligible_report.json", {})
+st.markdown("### 🛍️ Everything you can sell")
+if not _rep:
+    st.info("Run `python scripts/eligible_report.py` in the Railway console — it checks every ASIN the app knows "
+            "about (profit targets, auto-ungate list, past scans) against your account.")
+else:
+    _el = _rep.get("eligible", [])
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Eligible ASINs", len(_el))
+    m2.metric("Brands", len(_rep.get("brands", [])))
+    m3.metric("Checked", _rep.get("checked", 0))
+    st.caption("Reverse-search keywords — paste into TA keyword search or store search boxes:")
+    st.text_area("Keywords", "\n".join(_rep.get("keywords", [])), height=180, label_visibility="collapsed")
+    import csv as _csv, io as _io
+    _buf = _io.StringIO()
+    _w = _csv.DictWriter(_buf, fieldnames=["asin", "brand", "title", "max_buy", "source"])
+    _w.writeheader(); _w.writerows(_el)
+    st.download_button("Download eligible ASINs (CSV)", _buf.getvalue(), file_name="eligible_asins.csv", mime="text/csv")
+    _tg = [r for r in _el if r.get("max_buy") not in ("", None)]
+    if _tg:
+        st.caption("Profit targets you can sell — buy only at or under max buy (tax included):")
+        st.dataframe([{"ASIN": r["asin"], "Max buy": r["max_buy"], "Brand": r["brand"], "Title": r["title"][:70]}
+                      for r in _tg], use_container_width=True, hide_index=True)
+
 with st.expander("📥 Import an auto-ungate ASIN list (spreadsheet of ASINs others got instant approval on)"):
     st.caption("Upload a .xlsx, .csv or .txt containing ASINs (e.g. the free Fields of Profit list). Then run "
                "`python scripts/import_asins.py` in the Railway console — it checks each one against your account "
