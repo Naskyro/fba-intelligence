@@ -40,7 +40,7 @@ def extract_asins(data: bytes, name: str = "") -> list[str]:
     return list(dict.fromkeys(ASIN_RE.findall(text.upper())))
 
 
-def run(asins: list[str], source: str = "auto-ungate list") -> dict:
+def run(asins: list[str], source: str = "auto-ungate list", show_list: bool = False) -> dict:
     print(f"\nChecking {len(asins)} ASINs against your account (free, ~2/sec)")
     elig = ls._eligibility_map(asins)
     catalog = catalog_lookup(ls.settings, asins)
@@ -63,6 +63,11 @@ def run(asins: list[str], source: str = "auto-ungate list") -> dict:
     brands = {(catalog.get(a) or {}).get("brand") for a in asins} - {None, ""}
     open_b = sorted(b for b in brands if stats.get(b, {}).get("eligible") and not stats[b].get("gated"))
     apply_b = sorted(b for b in brands if stats.get(b, {}).get("approval_url") and stats[b].get("gated"))
+    if show_list:
+        print("\nELIGIBLE FOR YOU (ASIN | title):")
+        for a in asins:
+            if elig.get(a) and elig[a].status == EligibilityStatus.ELIGIBLE:
+                print(f"  {a} | {((catalog.get(a) or {}).get('title') or '')[:70]}")
     print(f"[done] eligible {outcome['eligible']} | can apply {outcome['apply']} | closed {outcome['closed']}"
           f" | unknown {outcome['unknown']}")
     print(f"  {len(open_b)} brands fully open, {len(apply_b)} brands to apply for -> Ungate Queue page")
@@ -75,6 +80,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("path", nargs="?")
     ap.add_argument("--limit", type=int, default=3000)
+    ap.add_argument("--list", action="store_true", help="print every eligible ASIN")
     a = ap.parse_args()
     if a.path:
         p = Path(a.path)
@@ -83,6 +89,6 @@ if __name__ == "__main__":
         asins = load_json(PENDING, [])
         if not asins:
             sys.exit("No file given and nothing uploaded on the Ungate Queue page.")
-    run(asins[:a.limit])
+    run(asins[:a.limit], show_list=a.list)
     if not a.path:
         save_json(PENDING, [])
