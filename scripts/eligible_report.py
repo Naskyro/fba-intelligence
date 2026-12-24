@@ -82,7 +82,41 @@ def build(elig: dict, catalog: dict, src: dict[str, str], max_buy: dict[str, flo
             "gated": sum(e.status == EligibilityStatus.NOT_ELIGIBLE for e in elig.values())}
 
 
-def run(limit: int = 4000) -> dict:
+def rank(rows: list[dict]) -> list[dict]:
+    """Keepa stats for eligible ASINs (~1 token each): sales, price, max buy for ~$3 profit, red flags."""
+    import httpx
+    key = ls.settings.keepa_api_key
+    if not key or not rows:
+        return []
+    out = []
+    for i in range(0, len(rows), 50):
+        batch = rows[i:i + 50]
+        r = httpx.get("https://api.keepa.com/product", params={"key": key, "domain": 1, "stats": 90,
+                      "asin": ",".join(x["asin"] for x in batch)}, timeout=120).json()
+        info = {x["asin"]: x for x in batch}
+        for p in r.get("products") or []:
+            st = p.get("stats") or {}
+            cur = st.get("current") or []
+            new = cur[1] if len(cur) > 1 else -1
+            a90 = (st.get("avg90") or [None, None])[1]
+            if not new or new <= 0:
+                continue
+            sell = (min(new, a90) if a90 and a90 > 0 else new) / 100
+            ref = (p.get("referralFeePercentage") or 15) / 100
+            fba = ((p.get("fbaFees") or {}).get("pickAndPackFee") or 500) / 100
+            rank_now = cur[3] if len(cur) > 3 else None
+            flags = [f for f, on in (("AMAZON SELLS", bool(cur) and (cur[0] or 0) > 0),
+                                     ("HAZMAT", bool(p.get("hazardousMaterials"))),
+                                     ("SLOW", rank_now in (None, -1) or (rank_now or 0) > 400_000)) if on]
+            out.append({**info[p["asin"]], "monthly_sold": p.get("monthlySold") or 0, "rank": rank_now,
+                        "price": round(new / 100, 2), "avg90": round(a90 / 100, 2) if a90 and a90 > 0 else None,
+                        "max_buy": round((sell * (1 - ref) - fba - 0.6 - 3.0) / 1.07, 2), "flags": " ".join(flags)})
+        print(f"  ranked {min(i + 50, len(rows))}/{len(rows)} | Keepa tokens left {r.get('tokensLeft')}")
+    out.sort(key=lambda o: (bool(o["flags"]), -o["monthly_sold"], -(o["max_buy"] or 0)))
+    return out
+
+
+def run(limit: int = 4000, do_rank: bool = False) -> dict:
     src = collect()
     asins = list(src)[:limit]
     print(f"\nChecking {len(asins)} ASINs against your account "
@@ -94,6 +128,13 @@ def run(limit: int = 4000) -> dict:
     catalog = catalog_lookup(ls.settings, ok) if ok else {}
     ls._record_brand_stats(catalog, {a: elig[a] for a in ok})
     rep = build(elig, catalog, src, _targets())
+    if do_rank:
+        print(f"\nRanking {len(rep['eligible'])} eligible ASINs with Keepa...")
+        rep["ranked"] = rank(rep["eligible"])
+        mb = {o["asin"]: o["max_buy"] for o in rep["ranked"]}
+        for r in rep["eligible"]:
+            if r["asin"] in mb:
+                r["max_buy"] = mb[r["asin"]]
     save_json(REPORT, rep)
     out = ls.REPO / "digests" / "eligible_asins.csv"
     with open(out, "w", newline="", encoding="utf-8") as f:
@@ -113,6 +154,12 @@ def run(limit: int = 4000) -> dict:
     print(f"\nREVERSE-SEARCH KEYWORDS ({len(rep['keywords'])}) — also on the Ungate Queue page:")
     for k in rep["keywords"]:
         print(f"  {k}")
+    if rep.get("ranked"):
+        print("\nBEST ELIGIBLE PRODUCTS (asin | sold/mo | Amazon price | 90d | MAX BUY | flags | title):")
+        for o in rep["ranked"]:
+            if o["max_buy"] >= 4:
+                print(f"  {o['asin']} | {o['monthly_sold']:>6} | ${o['price']:>7} | ${o['avg90'] or 0:>7} | "
+                      f"${o['max_buy']:>6} | {o['flags'] or 'ok':<14} | {o['title'][:55]}")
     print(f"\nSaved: {out.name} + eligible_report (dashboard)")
     return rep
 
@@ -120,4 +167,6 @@ def run(limit: int = 4000) -> dict:
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--limit", type=int, default=4000)
-    run(ap.parse_args().limit)
+    ap.add_argument("--rank", action="store_true", help="rank eligible ASINs with Keepa (~1 token each)")
+    a = ap.parse_args()
+    run(a.limit, a.rank)

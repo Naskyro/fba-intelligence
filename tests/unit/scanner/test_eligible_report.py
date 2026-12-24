@@ -28,3 +28,21 @@ def test_report_combines_sources(tmp_path, monkeypatch):
     assert rep["checked"] == 4 and rep["gated"] == 2
     assert any(k.startswith("Codenames") for k in rep["keywords"]) and any("Elmer" in k for k in rep["keywords"])
     assert (tmp_path / "digests" / "eligible_asins.csv").exists()
+
+
+def test_rank_flags_and_max_buy(monkeypatch):
+    import httpx
+
+    class R:
+        def json(self):
+            return {"tokensLeft": 900, "products": [
+                {"asin": "B0AAAAAAA1", "monthlySold": 300, "referralFeePercentage": 15,
+                 "fbaFees": {"pickAndPackFee": 400}, "stats": {"current": [-1, 3000, 0, 50000], "avg90": [-1, 3000]}},
+                {"asin": "B0AAAAAAA2", "monthlySold": 900, "referralFeePercentage": 15,
+                 "fbaFees": {"pickAndPackFee": 400}, "stats": {"current": [2500, 3000, 0, 20000], "avg90": [-1, 3000]}}]}
+    monkeypatch.setattr(httpx, "get", lambda *a, **k: R())
+    monkeypatch.setattr(er.ls.settings, "keepa_api_key", "k", raising=False)
+    out = er.rank([{"asin": "B0AAAAAAA1", "title": "A"}, {"asin": "B0AAAAAAA2", "title": "B"}])
+    assert [o["asin"] for o in out] == ["B0AAAAAAA1", "B0AAAAAAA2"]     # Amazon-sold one sorted last
+    assert out[1]["flags"] == "AMAZON SELLS" and out[0]["flags"] == ""
+    assert out[0]["max_buy"] == round((30 * 0.85 - 4 - 0.6 - 3) / 1.07, 2)
